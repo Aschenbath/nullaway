@@ -37,6 +37,7 @@ public final class TypeVarWithSymbolCollector
   private final Predicate<Element> symbolPredicate;
   private final Set<TypeVar> matches = new LinkedHashSet<>();
 
+  /** Creates a collector for occurrences of a single type variable symbol. */
   public TypeVarWithSymbolCollector(Element symbol) {
     this(candidate -> Objects.equals(candidate, symbol));
   }
@@ -74,6 +75,11 @@ public final class TypeVarWithSymbolCollector
   // ---- Common container types ----
   @Override
   public @Nullable Void visitClassType(ClassType t, @Nullable Void p) {
+    if (t instanceof Type.IntersectionClassType intersection) {
+      for (Type component : intersection.getExplicitComponents()) {
+        scan(component);
+      }
+    }
     for (Type arg : t.getTypeArguments()) {
       scan(arg);
     }

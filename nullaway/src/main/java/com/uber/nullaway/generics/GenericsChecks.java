@@ -91,35 +91,72 @@ public final class GenericsChecks {
    */
   private interface InferenceResult {}
 
-  /**
-   * Stores inferred type arguments by call site and PolyNull qualifiers from the same solver run.
-   */
-  private static final class InferenceSuccess implements InferenceResult {
+  /** Candidate annotation sources, distinct from certification and persistent publication. */
+  private static class InferenceWithTypes implements InferenceResult {
 
-    private final IdentityHashMap<Tree, Map<Element, ConstraintSolver.InferredType>> typesBySite =
+    private final IdentityHashMap<Tree, Map<Element, Type>> typesBySite = new IdentityHashMap<>();
+    private final IdentityHashMap<Tree, Map<Element, Type>> certifiedBySite =
         new IdentityHashMap<>();
-
-    private final IdentityHashMap<MethodInvocationTree, Nullness> polyNullnessByInvocation;
-
-    /** Groups results by tree identity, preserving type-variable order within each site. */
-    private InferenceSuccess(
-        Map<ConstraintSolver.InferenceVariable, ConstraintSolver.InferredType> solution,
-        IdentityHashMap<MethodInvocationTree, Nullness> polyNullnessByInvocation) {
-      this.polyNullnessByInvocation = polyNullnessByInvocation;
-      solution.forEach(
-          (variable, type) ->
-              typesBySite
-                  .computeIfAbsent(variable.site(), unused -> new LinkedHashMap<>())
-                  .put(variable.typeVariable(), type));
-    }
+    final IdentityHashMap<MethodInvocationTree, Nullness> polyNullnessByInvocation;
 
     /**
-     * Returns the site's results keyed by declared variable, or an empty map if none were inferred.
+     * Indexes candidates by owning site, retaining uncertified types only for compatibility checks.
      */
-    Map<Element, ConstraintSolver.InferredType> inferredTypesForSite(Tree site) {
+    InferenceWithTypes(
+        ConstraintSolver.Solution solution,
+        IdentityHashMap<MethodInvocationTree, Nullness> polyNullnessByInvocation) {
+
+      this.polyNullnessByInvocation = polyNullnessByInvocation;
+      solution
+          .inferredTypes()
+          .forEach(
+              (variable, type) -> {
+                typesBySite
+                    .computeIfAbsent(variable.site(), unused -> new LinkedHashMap<>())
+                    .put(variable.typeVariable(), type);
+                if (!solution.incompleteVariables().contains(variable)
+                    && !solution.inconsistentVariables().contains(variable)) {
+                  certifiedBySite
+                      .computeIfAbsent(variable.site(), unused -> new LinkedHashMap<>())
+                      .put(variable.typeVariable(), type);
+                }
+              });
+    }
+
+    /** Returns certified substitutions only; missing variables continue through the repair path. */
+    Map<Element, Type> fullTypesForSite(Tree site) {
+      return certifiedBySite.getOrDefault(site, Map.of());
+    }
+
+    /** Returns annotation sources, including candidates that may only be used for diagnostics. */
+    Map<Element, Type> typeVarNullabilityForSite(Tree site) {
       return typesBySite.getOrDefault(site, Map.of());
     }
   }
+
+  /** A complete, independently checked solve; only these outcomes can be persisted. */
+  private static final class InferenceSuccess extends InferenceWithTypes {
+    InferenceSuccess(
+        ConstraintSolver.Solution solution,
+        IdentityHashMap<MethodInvocationTree, Nullness> polyNullness) {
+      super(solution, polyNullness);
+    }
+  }
+
+  /** Partial or inconsistent candidates remain available to ordinary compatibility checking. */
+  private static final class InferencePartial extends InferenceWithTypes {
+    InferencePartial(
+        ConstraintSolver.Solution solution,
+        IdentityHashMap<MethodInvocationTree, Nullness> polyNullness) {
+      super(solution, polyNullness);
+    }
+  }
+
+  /** Avoids duplicate reports when independent reads request the same declaration-bound check. */
+  private final Set<Tree> reportedNestedUpperBoundViolations = new LinkedHashSet<>();
+
+  /** Independent diagnostic evidence is never a certified reusable inference result. */
+  private final Map<Tree, InferenceWithTypes> diagnosticInferenceResults = new LinkedHashMap<>();
 
   /** Indicates failed nullability inference for a call or method reference. */
   private record InferenceFailure(@SuppressWarnings("UnusedVariable") @Nullable String errorMessage)
@@ -154,6 +191,9 @@ public final class GenericsChecks {
    */
   private Map<Symbol, Type> lambdaParameterTypesForInference = Map.of();
 
+  /** Ground targets are provisional even when a lambda has no parameters. */
+  private Map<LambdaExpressionTree, Type> lambdaTargetTypesForInference = Map.of();
+
   /**
    * A call's executable type after receiver substitution, before substituting its own type
    * arguments.
@@ -163,12 +203,25 @@ public final class GenericsChecks {
    *     the checking path, an anonymous class uses its superclass constructor, not its forwarder
    * @param executableType the receiver-substituted executable type, retaining {@link Type.ForAll}
    *     when generic; inference preparation replaces it with a handler-modeled method type
+   * @param resultTemplate the inference result type, using the constructed type for constructors
    */
   private record ResolvedCall(
-      CallSiteInfo site, Symbol.MethodSymbol declaration, Type executableType) {
+      CallSiteInfo site,
+      Symbol.MethodSymbol declaration,
+      Type executableType,
+      Type resultTemplate) {
     /** Returns the method type, unwrapping {@link Type.ForAll} if present. */
     Type.MethodType signature() {
       return executableType.asMethodType();
+    }
+
+    /** Replaces the signature without replacing a constructed result with {@code void}. */
+    ResolvedCall withSignature(Type.MethodType signature) {
+      return new ResolvedCall(
+          site,
+          declaration,
+          signature,
+          site.tree() instanceof NewClassTree ? resultTemplate : signature.getReturnType());
     }
   }
 
@@ -232,7 +285,8 @@ public final class GenericsChecks {
     return new ResolvedCall(
         site,
         declaration,
-        resolveExecutableType(site.tree(), declaration, false, path, state, calledFromDataflow));
+        resolveExecutableType(site.tree(), declaration, false, path, state, calledFromDataflow),
+        site.attributedResult());
   }
 
   /**
@@ -1296,7 +1350,9 @@ public final class GenericsChecks {
    * @return whether the inference result can be cached in the current context
    */
   private boolean okToCacheInferenceResult(boolean calledFromDataflow) {
-    return !calledFromDataflow && lambdaParameterTypesForInference.isEmpty();
+    return !calledFromDataflow
+        && lambdaParameterTypesForInference.isEmpty()
+        && lambdaTargetTypesForInference.isEmpty();
   }
 
   /**
@@ -1499,8 +1555,18 @@ public final class GenericsChecks {
     return treeSymbol != null && treeSymbol.getKind().equals(kind);
   }
 
+  /** Enclosing solvers identify provisional fresh variables consumed by a nested solve. */
+  private final List<ConstraintSolver> activeInferenceSolvers = new ArrayList<>();
+
+  /** Creates independent qualifier equations and declares any enclosing inference ownership. */
   private ConstraintSolver makeSolver(VisitorState state, NullAway analysis) {
-    return new ConstraintSolverImpl(config, state, analysis);
+    ConstraintSolver solver =
+        new PolyNullInference.Solver(
+            new ConstraintSolverImpl(config, state, analysis), state, config, handler);
+    for (ConstraintSolver enclosing : activeInferenceSolvers) {
+      solver.registerExternalInferenceSymbols(enclosing.inferenceVariableSymbols());
+    }
+    return solver;
   }
 
   /**
@@ -1529,9 +1595,11 @@ public final class GenericsChecks {
     // Computing the executable type of a method invocation computes the type of its receiver,
     // which may itself require inference, so compute it only once
     ResolvedCall resolvedCall = resolveCallForInference(callTree, path, state, calledFromDataflow);
-    Type.MethodType executableType = resolvedCall.signature();
-    Map<Element, ConstraintSolver.InferredType> inferredTypes = null;
+    Map<Element, Type> typeVarNullability = null;
     InferenceResult result = inferenceResultsBySite.get(callTree);
+    if (result == null) {
+      result = diagnosticInferenceResults.get(callTree);
+    }
     if (result == null) { // have not yet attempted inference for this call
       result =
           runInferenceForCall(
@@ -1542,15 +1610,24 @@ public final class GenericsChecks {
               assignedToLocal,
               calledFromDataflow);
     }
-    if (result instanceof InferenceSuccess successResult) {
-      inferredTypes = successResult.inferredTypesForSite(callTree);
+    if (result instanceof InferenceWithTypes successResult) {
+      typeVarNullability = successResult.typeVarNullabilityForSite(callTree);
     }
+    Map<Element, Type> fullTypes =
+        result instanceof InferenceWithTypes success
+            ? success.fullTypesForSite(callTree)
+            : Map.of();
     Type typeAtCallSite = castToNonNull(ASTHelpers.getType(callTree));
     if (callTree instanceof MethodInvocationTree invocationTree) {
       Type inferredCallType =
           TypeSubstitutionUtils.updateTypeWithInferredTypes(
-              typeAtCallSite, executableType.getReturnType(), inferredTypes, state, config);
-      if (result instanceof InferenceSuccess successResult) {
+              typeAtCallSite,
+              resolvedCall.resultTemplate(),
+              typeVarNullability,
+              fullTypes,
+              state,
+              config);
+      if (result instanceof InferenceWithTypes successResult) {
         Nullness polyNullness = successResult.polyNullnessByInvocation.get(invocationTree);
         if (polyNullness != null) {
           inferredCallType =
@@ -1564,9 +1641,13 @@ public final class GenericsChecks {
     }
     Verify.verify(callTree instanceof NewClassTree);
     Type constructedTypeAtCallSite = resolvedCall.site().attributedResult();
-    Type constructedTypeWithTypeVars = constructedTypeAtCallSite.tsym.type;
     return TypeSubstitutionUtils.updateTypeWithInferredTypes(
-        constructedTypeAtCallSite, constructedTypeWithTypeVars, inferredTypes, state, config);
+        constructedTypeAtCallSite,
+        resolvedCall.resultTemplate(),
+        typeVarNullability,
+        fullTypes,
+        state,
+        config);
   }
 
   /**
@@ -1600,6 +1681,7 @@ public final class GenericsChecks {
     allInferenceSites.add(callTree);
     IdentityHashMap<MethodInvocationTree, PolyNullInferenceContext> polyNullContexts =
         new IdentityHashMap<>();
+    activeInferenceSolvers.add(solver);
     try {
       generateConstraintsForCall(
           state,
@@ -1607,76 +1689,107 @@ public final class GenericsChecks {
           typeFromAssignmentContext,
           assignedToLocal,
           solver,
-          callTree,
-          executableType,
+          resolvedCall,
           allInferenceSites,
           polyNullContexts,
           calledFromDataflow);
-      Map<ConstraintSolver.InferenceVariable, ConstraintSolver.InferredType> solution =
-          new LinkedHashMap<>(solver.solve());
-      // The solver omits variables with no top-level constraint or supported type bound.
-      // Default these variables of the top-level call to NONNULL, as the solver does for
-      // unconstrained variables in its propagation graph.
-      for (Symbol.TypeVariableSymbol typeVar : resolvedCall.site().declaredTypeParameters()) {
-        solution.putIfAbsent(
-            new ConstraintSolver.InferenceVariable(typeVar, callTree),
-            new ConstraintSolver.TopLevelOnly(Nullness.NONNULL));
-      }
-
-      InferenceSuccess successResult =
-          new InferenceSuccess(
-              solution,
-              PolyNullInference.resolveNullnessByInvocation(polyNullContexts, solution, config));
-      Map<Element, ConstraintSolver.InferredType> inferredTypes =
-          successResult.inferredTypesForSite(callTree);
-      if (okToCacheInferenceResult(calledFromDataflow)) {
+      ConstraintSolver.Solution solution = solver.solve();
+      IdentityHashMap<MethodInvocationTree, Nullness> polyNullness =
+          PolyNullInference.resolveNullnessByInvocation(polyNullContexts, solution, config);
+      InferenceWithTypes successResult =
+          solution.isComplete()
+              ? new InferenceSuccess(solution, polyNullness)
+              : new InferencePartial(solution, polyNullness);
+      if (solution.isComplete()
+          && solution.inputDependencies().variables().isEmpty()
+          && solution.inputDependencies().sites().isEmpty()
+          && okToCacheInferenceResult(calledFromDataflow)) {
         for (Tree inferenceSite : allInferenceSites) {
           inferenceResultsBySite.put(inferenceSite, successResult);
         }
-        // Store inferred types for lambda or method reference arguments
-        Type.MethodType callMethodType;
-        PolyNullInferenceContext polyNullContext =
-            callTree instanceof MethodInvocationTree invocationTree
-                ? polyNullContexts.get(invocationTree)
-                : null;
-        if (polyNullContext != null) {
-          callMethodType = polyNullContext.inferenceMethodType();
-        } else {
-          callMethodType = executableType;
-        }
-        new InvocationArguments(callTree, callMethodType)
-            .forEach(
-                (argumentWithParentheses, argPos, formalParamType, unused) -> {
-                  ExpressionTree argument = ASTHelpers.stripParentheses(argumentWithParentheses);
-                  if (argument instanceof LambdaExpressionTree
-                      || argument instanceof MemberReferenceTree) {
-                    Type polyExprTreeType = ASTHelpers.getType(argument);
-                    if (polyExprTreeType != null) {
-                      Type formalParamGroundTargetType =
-                          GenericsUtils.groundTargetType(formalParamType, state, config, handler);
-                      Type typeWithInferredNullability =
-                          TypeSubstitutionUtils.updateTypeWithInferredTypes(
-                              polyExprTreeType,
-                              formalParamGroundTargetType,
-                              inferredTypes,
-                              state,
-                              config);
-                      inferredPolyExpressionTypes.put(argument, typeWithInferredNullability);
+        // PolyNull projections can refine functional arguments of nested generic calls too.
+        for (Tree inferredCall : polyNullContexts.isEmpty() ? Set.of(callTree) : allInferenceSites) {
+          if (!(inferredCall instanceof MethodInvocationTree
+              || inferredCall instanceof NewClassTree)) {
+            continue;
+          }
+          Type.MethodType callMethodType;
+          PolyNullInferenceContext polyNullContext =
+              inferredCall instanceof MethodInvocationTree invocationTree
+                  ? polyNullContexts.get(invocationTree)
+                  : null;
+          if (polyNullContext != null) {
+            callMethodType = polyNullContext.inferenceMethodType();
+          } else {
+            callMethodType =
+                inferredCall.equals(callTree)
+                    ? executableType
+                    : getExecutableTypeForInference(
+                        (ExpressionTree) inferredCall, path, state, calledFromDataflow);
+          }
+          Map<Element, Type> argumentTypes = successResult.typeVarNullabilityForSite(inferredCall);
+          new InvocationArguments((ExpressionTree) inferredCall, callMethodType)
+              .forEach(
+                  (argumentWithParentheses, argPos, formalParamType, unused) -> {
+                    ExpressionTree argument = ASTHelpers.stripParentheses(argumentWithParentheses);
+                    if (argument instanceof LambdaExpressionTree
+                        || argument instanceof MemberReferenceTree) {
+                      Type polyExprTreeType = ASTHelpers.getType(argument);
+                      if (polyExprTreeType != null) {
+                        Type formalParamGroundTargetType =
+                            GenericsUtils.groundTargetType(formalParamType, state, config, handler);
+                        Type typeWithInferredNullability =
+                            TypeSubstitutionUtils.updateTypeWithInferredTypes(
+                                polyExprTreeType,
+                                formalParamGroundTargetType,
+                                argumentTypes,
+                                successResult.fullTypesForSite(inferredCall),
+                                state,
+                                config);
+                        inferredPolyExpressionTypes.put(argument, typeWithInferredNullability);
+                      }
                     }
-                  }
-                });
+                  });
+        }
+      }
+      if (!solution.isComplete()
+          && okToCacheInferenceResult(calledFromDataflow)
+          && solution.inputDependencies().variables().isEmpty()
+          && solution.inputDependencies().sites().isEmpty()) {
+        for (Tree diagnosticCall : allInferenceSites) {
+          diagnosticInferenceResults.put(diagnosticCall, successResult);
+        }
       }
       return successResult;
+    } catch (ConstraintSolver.NestedUpperBoundViolationException e) {
+      if (reportedNestedUpperBoundViolations.add(e.getSite())) {
+        state.reportMatch(
+            analysis
+                .getErrorBuilder()
+                .createErrorDescription(
+                    new ErrorMessage(
+                        ErrorMessage.MessageTypes.PASS_NULLABLE_GENERIC,
+                        errorMessageForIncompatibleTypesAtPseudoAssignment(
+                            e.getUpperBound(), e.getLowerBound(), state)),
+                    analysis.buildDescription(e.getSite()),
+                    state,
+                    null));
+      }
+      return new InferenceFailure(e.getMessage());
     } catch (UnsatisfiableConstraintsException e) {
       String inferenceFailureMessage = inferenceFailureMessage(e, polyNullContexts);
       reportInferenceFailure(callTree, inferenceFailureMessage, state, calledFromDataflow);
       InferenceFailure failureResult = new InferenceFailure(inferenceFailureMessage);
-      if (okToCacheInferenceResult(calledFromDataflow)) {
+      if (okToCacheInferenceResult(calledFromDataflow)
+          && solver.inputDependencies().variables().isEmpty()
+          && solver.inputDependencies().sites().isEmpty()) {
         for (Tree inferenceSite : allInferenceSites) {
           inferenceResultsBySite.put(inferenceSite, failureResult);
         }
       }
       return failureResult;
+    } finally {
+      activeInferenceSolvers.remove(activeInferenceSolvers.size() - 1);
     }
   }
 
@@ -1724,10 +1837,17 @@ public final class GenericsChecks {
       VisitorState state,
       boolean calledFromDataflow) {
     CallSiteInfo site = CallSiteInfo.create(callTree);
-    return new ResolvedCall(
-        site,
-        site.symbol(),
-        getExecutableTypeForInference(callTree, path, state, calledFromDataflow));
+    Type executable =
+        resolveExecutableType(callTree, site.symbol(), true, path, state, calledFromDataflow);
+    ResolvedCall call =
+        new ResolvedCall(
+            site,
+            site.symbol(),
+            executable,
+            callTree instanceof NewClassTree
+                ? site.attributedResult().tsym.type
+                : executable.getReturnType());
+    return modelCallForInference(call, state);
   }
 
   /** Returns the method type used for inference, after receiver substitution and handler models. */
@@ -1736,15 +1856,114 @@ public final class GenericsChecks {
       @Nullable TreePath path,
       VisitorState state,
       boolean calledFromDataflow) {
-    Symbol.MethodSymbol symbol =
-        (Symbol.MethodSymbol) castToNonNull(ASTHelpers.getSymbol(callTree));
-    Type executable =
-        resolveExecutableType(callTree, symbol, true, path, state, calledFromDataflow);
-    return handler.onOverrideMethodType(
-        symbol,
-        executable.asMethodType(),
-        state,
-        callTree instanceof MethodInvocationTree invocation ? invocation : null);
+    return resolveCallForInference(callTree, path, state, calledFromDataflow).signature();
+  }
+
+  /** Returns variables whose owning declaration is in a nullness-marked context. */
+  private Set<Element> variablesWithNullnessMarkedBounds(
+      List<? extends Element> typeVariables, VisitorState state) {
+    Set<Element> result = new LinkedHashSet<>();
+    for (Element typeVariable : typeVariables) {
+      Symbol owner = ((Symbol) typeVariable).owner;
+      if (!CodeAnnotationInfo.instance(state.context).isSymbolUnannotated(owner, config, handler)) {
+        result.add(typeVariable);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Recovers Java type shapes from javac attribution independently of NullAway's annotated
+   * evidence. Diamond class variables also occur in the constructed type, even when absent from
+   * parameters.
+   */
+  private Map<Element, Type> getJavacInstantiationsForCall(
+      ExpressionTree call,
+      Type.MethodType declaration,
+      List<Symbol.TypeVariableSymbol> variables,
+      VisitorState state) {
+    Map<Element, Type> result =
+        call instanceof MethodInvocationTree invocation
+            ? JavacInstantiations.inferInstantiations(
+                declaration,
+                castToNonNull(ASTHelpers.getType(invocation.getMethodSelect())),
+                variables,
+                state,
+                config)
+            : new LinkedHashMap<>();
+    if (call instanceof NewClassTree construction) {
+      Type allocated = getConstructedTypeAtCallSite(construction);
+      result.putAll(
+          JavacInstantiations.inferInstantiations(
+              allocated.tsym.type, allocated, variables, state, config));
+      Type attributed = ((JCTree.JCNewClass) construction).constructorType;
+      if (attributed != null) {
+        JavacInstantiations.inferInstantiations(declaration, attributed, variables, state, config)
+            .forEach(result::putIfAbsent);
+      }
+      return result;
+    }
+    Map<Element, Type> instantiatedBounds =
+        getInstantiatedUpperBounds(declaration, variables, state);
+    for (Symbol.TypeVariableSymbol variable : variables) {
+      if (result.containsKey(variable)) {
+        continue;
+      }
+      if (JavacInstantiations.containsVariable(declaration, variable, state, config)) {
+        continue;
+      }
+      Type bound =
+          instantiatedBounds.getOrDefault(variable, ((Type.TypeVar) variable.type).getUpperBound());
+      Type substitutedBound =
+          TypeSubstitutionUtils.substituteTypeVariables(bound, result, state.getTypes(), config);
+      boolean unresolved = false;
+      for (Symbol.TypeVariableSymbol peer : variables) {
+        TypeVarWithSymbolCollector references = new TypeVarWithSymbolCollector(peer);
+        substitutedBound.accept(references, null);
+        unresolved |= !references.getMatches().isEmpty();
+      }
+      if (!unresolved && !(substitutedBound instanceof Type.TypeVar)) {
+        // A variable absent from the executable signature cannot affect observable call types.
+        // Its non-recursive bound is a valid representative instantiation; root defaults remain
+        // the solver's responsibility. Recursive or unresolved bounds remain explicitly incomplete.
+        result.put(variable, substitutedBound);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Finds receiver/class-substituted upper bounds for inferred variables occurring in an executable
+   * type. Variables absent from the executable type use their declaration bounds in the solver.
+   */
+  private Map<Element, Type> getInstantiatedUpperBounds(
+      Type.MethodType executableType,
+      List<Symbol.TypeVariableSymbol> typeVariables,
+      VisitorState state) {
+    Map<Element, Type> result = new LinkedHashMap<>();
+    for (Symbol.TypeVariableSymbol typeVariable : typeVariables) {
+      TypeVarWithSymbolCollector collector = new TypeVarWithSymbolCollector(typeVariable);
+      executableType.accept(collector, null);
+      if (!collector.getMatches().isEmpty()) {
+        Type.TypeVar instantiatedUse = collector.getMatches().iterator().next();
+        Type declaredUpperBound = ((Type.TypeVar) typeVariable.type).getUpperBound();
+        Type instantiatedUpperBound =
+            TypeSubstitutionUtils.restoreExplicitNullabilityAnnotations(
+                declaredUpperBound, instantiatedUse.getUpperBound(), state.getTypes(), config);
+        result.put(typeVariable, instantiatedUpperBound);
+      }
+    }
+    return result;
+  }
+
+  /** Applies inference signature models without resolving an already computed receiver again. */
+  private ResolvedCall modelCallForInference(ResolvedCall call, VisitorState state) {
+    return call.withSignature(
+        handler.onOverrideMethodType(
+            call.declaration(),
+            call.signature(),
+            state,
+            call.site().tree() instanceof MethodInvocationTree invocation ? invocation : null));
   }
 
   /**
@@ -1759,8 +1978,7 @@ public final class GenericsChecks {
    *     anywhere
    * @param assignedToLocal whether the call result is assigned to a local variable
    * @param solver the constraint solver
-   * @param callTree the call tree representing the generic method call or diamond constructor call
-   * @param methodType the executable type of {@code callTree}, computed by {@link
+   * @param call the executable type and non-void constructed result prepared by {@link
    *     #resolveCallForInference}
    * @param allInferenceSites the sites that share this inference result. Constraint generation adds
    *     nested calls that require inference and are reached before a contradiction, and method
@@ -1776,11 +1994,12 @@ public final class GenericsChecks {
       @Nullable Type typeFromAssignmentContext,
       boolean assignedToLocal,
       ConstraintSolver solver,
-      ExpressionTree callTree,
-      Type.MethodType methodType,
+      ResolvedCall call,
       Set<Tree> allInferenceSites,
       IdentityHashMap<MethodInvocationTree, PolyNullInferenceContext> polyNullContexts,
       boolean calledFromDataflow) {
+    ExpressionTree callTree = call.site().tree();
+    Type.MethodType methodType = call.signature();
     PolyNullInferenceContext polyNullContext = null;
     ImmutableSet<PolyNullLocation> polyNullLocations = ImmutableSet.of();
     if (callTree instanceof MethodInvocationTree invocationTree) {
@@ -1805,22 +2024,27 @@ public final class GenericsChecks {
     // polynull variable), and use the call-specific inference variables returned by the solver in
     // place of the declared type variables. This keeps the constraints for different calls to the
     // same generic method separate; see https://github.com/uber/NullAway/issues/1291
-    List<Element> typeParameters = new ArrayList<>(getCallTypeParameters(callTree));
+    List<Element> typeParameters = new ArrayList<>(call.site().declaredTypeParameters());
     if (polyNullContext != null) {
       typeParameters.add(polyNullContext.inferenceVariable().asElement());
     }
-    // The method-select type supplies javac's inferred type arguments for method calls.
-    // Constructors and generic method references use top-level-only inference.
-    Map<Element, Type> javacInstantiations =
-        callTree instanceof MethodInvocationTree invocation
-            ? JavacInstantiations.inferInstantiations(
-                methodType,
-                castToNonNull(ASTHelpers.getType(invocation.getMethodSelect())),
-                typeParameters,
-                state.getTypes())
-            : Map.of();
+    List<Symbol.TypeVariableSymbol> callVariables = call.site().declaredTypeParameters();
+    Set<Element> markedBounds = variablesWithNullnessMarkedBounds(callVariables, state);
+    Map<Element, Type> instantiatedBounds =
+        getInstantiatedUpperBounds(methodType, callVariables, state);
+    instantiatedBounds.keySet().retainAll(markedBounds);
     Map<Element, Type.TypeVar> inferenceVariables =
-        solver.registerInferenceVariables(callTree, typeParameters, javacInstantiations);
+        solver.registerInferenceVariables(
+            callTree,
+            typeParameters,
+            instantiatedBounds,
+            markedBounds,
+            getJavacInstantiationsForCall(callTree, methodType, callVariables, state));
+    solver.recordInferenceSiteInput(callTree, methodType);
+    solver.recordInferenceSiteInput(callTree, call.resultTemplate());
+    if (typeFromAssignmentContext != null) {
+      solver.recordInferenceSiteInput(callTree, typeFromAssignmentContext);
+    }
     Type.MethodType methodTypeForSite =
         (Type.MethodType)
             TypeSubstitutionUtils.substituteTypeVariables(
@@ -1834,26 +2058,24 @@ public final class GenericsChecks {
     // void-compatible expression lambda; do not generate constraints for that case
     if (typeFromAssignmentContext != null && typeFromAssignmentContext.getKind() != TypeKind.VOID) {
       Type callResultType =
-          (callTree instanceof MethodInvocationTree)
-              ? methodTypeForSite.getReturnType()
-              : TypeSubstitutionUtils.substituteTypeVariables(
-                  getConstructedTypeAtCallSite((NewClassTree) callTree).tsym.type,
-                  inferenceVariables,
-                  state.getTypes(),
-                  config);
+          TypeSubstitutionUtils.substituteTypeVariables(
+              call.resultTemplate(), inferenceVariables, state.getTypes(), config);
       solver.addSubtypeConstraint(callResultType, typeFromAssignmentContext, assignedToLocal);
       if (polyNullContext != null) {
         PolyNullInference.addResultConstraints(
             solver, polyNullContext, typeFromAssignmentContext, assignedToLocal);
       }
     }
-    // then, handle parameters
+    // Keep declaration-variable constraints, but do not check modeled concrete slots as non-null.
     generateArgumentConstraintsForCall(
         state,
         path,
         solver,
         callTree,
-        methodTypeForSite,
+        polyNullContext == null
+            ? methodTypeForSite
+            : PolyNullInference.argumentMethodType(
+                methodTypeForSite, polyNullContext, inferenceVariables),
         allInferenceSites,
         polyNullContexts,
         calledFromDataflow);
@@ -1951,8 +2173,7 @@ public final class GenericsChecks {
           lhsType,
           false,
           solver,
-          rhsExpr,
-          getExecutableTypeForInference(rhsExpr, state.getPath(), state, calledFromDataflow),
+          resolveCallForInference(rhsExpr, state.getPath(), state, calledFromDataflow),
           allInferenceSites,
           polyNullContexts,
           calledFromDataflow);
@@ -2017,6 +2238,10 @@ public final class GenericsChecks {
     // save the previous lambdaParameterTypesForInference map so we can restore it after handling
     // the lambda body
     Map<Symbol, Type> previousParameterTypes = lambdaParameterTypesForInference;
+    Map<LambdaExpressionTree, Type> previousTargets = lambdaTargetTypesForInference;
+    Map<LambdaExpressionTree, Type> targets = new LinkedHashMap<>(previousTargets);
+    targets.put(lambda, groundTargetType);
+    lambdaTargetTypesForInference = targets;
     try {
       if (((JCTree.JCLambda) lambda).paramKind == JCTree.JCLambda.ParameterKind.IMPLICIT) {
         if (!solver.hasDeferredFailure()) {
@@ -2085,6 +2310,7 @@ public final class GenericsChecks {
     } finally {
       // Restore even if constraint generation fails or re-enters inference for a nested lambda.
       lambdaParameterTypesForInference = previousParameterTypes;
+      lambdaTargetTypesForInference = previousTargets;
     }
   }
 
@@ -2131,6 +2357,7 @@ public final class GenericsChecks {
     if (solver.hasDeferredFailure()) {
       return;
     }
+    solver.recordInferenceSiteInput(memberReferenceTree, groundTargetType);
     GenericsUtils.processMethodRefTypeRelations(
         this,
         groundTargetType,
@@ -3232,21 +3459,35 @@ public final class GenericsChecks {
       MemberReferenceTree tree, Type targetType, VisitorState state) {
     Symbol.MethodSymbol referencedMethod = castToNonNull(ASTHelpers.getSymbol(tree));
     if (!hasOmittedMethodReferenceTypeArguments(tree, referencedMethod)
-        || inferenceResultsBySite.containsKey(tree)) {
+        || inferenceResultsBySite.containsKey(tree)
+        || diagnosticInferenceResults.containsKey(tree)) {
       return;
     }
     ConstraintSolver solver = makeSolver(state, analysis);
     InferenceResult result;
+    activeInferenceSolvers.add(solver);
     try {
       handleMethodRefInGenericMethodInference(state, solver, targetType, tree, null);
-      result = new InferenceSuccess(solver.solve(), new IdentityHashMap<>());
+      ConstraintSolver.Solution solution = solver.solve();
+      result =
+          solution.isComplete()
+              ? new InferenceSuccess(solution, new IdentityHashMap<>())
+              : new InferencePartial(solution, new IdentityHashMap<>());
     } catch (UnsatisfiableConstraintsException e) {
       String message = inferenceFailureMessage(e, new IdentityHashMap<>());
       reportInferenceFailure(tree, message, state, false);
       result = new InferenceFailure(message);
+    } finally {
+      activeInferenceSolvers.remove(activeInferenceSolvers.size() - 1);
     }
-    if (okToCacheInferenceResult(false)) { // diff-coverage: ignore -- No provisional types here.
-      inferenceResultsBySite.put(tree, result);
+    if (okToCacheInferenceResult(false)
+        && solver.inputDependencies().variables().isEmpty()
+        && solver.inputDependencies().sites().isEmpty()) {
+      if (result instanceof InferencePartial partial) {
+        diagnosticInferenceResults.put(tree, partial);
+      } else {
+        inferenceResultsBySite.put(tree, result);
+      }
     }
   }
 
@@ -3282,11 +3523,15 @@ public final class GenericsChecks {
       Type.MethodType methodType, VisitorState state) {
     Tree memberReferenceTree = state.getPath().getLeaf();
     InferenceResult inferenceResult = inferenceResultsBySite.get(memberReferenceTree);
-    if (inferenceResult instanceof InferenceSuccess successResult) {
+    if (inferenceResult == null) {
+      inferenceResult = diagnosticInferenceResults.get(memberReferenceTree);
+    }
+    if (inferenceResult instanceof InferenceWithTypes successResult) {
       return TypeSubstitutionUtils.updateMethodTypeWithInferredTypes(
           methodType,
           methodType,
-          successResult.inferredTypesForSite(memberReferenceTree),
+          successResult.typeVarNullabilityForSite(memberReferenceTree),
+          successResult.fullTypesForSite(memberReferenceTree),
           state,
           config);
     }
@@ -3806,31 +4051,37 @@ public final class GenericsChecks {
     if (explicitTypeArgs.isEmpty() && invocationTree != null) {
       InferenceResult result = inferenceResultsBySite.get(tree);
       if (result == null) {
+        result = diagnosticInferenceResults.get(tree);
+      }
+      if (result == null) {
         // have not yet attempted inference for this call
         CallAndContext invocationAndType =
             path == null
                 ? CallAndContext.withoutContext(invocationTree)
                 : getCallAndContextForInference(path, state, calledFromDataflow);
+        @SuppressWarnings("ReferenceEquality") // Reuse the executable for this exact call tree.
+        boolean sameCall = invocationAndType.call() == tree;
         result =
             runInferenceForCall(
                 state,
                 path,
-                resolveCallForInference(invocationAndType.call(), path, state, calledFromDataflow),
+                sameCall
+                    ? modelCallForInference(call, state)
+                    : resolveCallForInference(
+                                            invocationAndType.call(), path, state, calledFromDataflow),
                 invocationAndType.typeFromAssignmentContext(),
                 invocationAndType.assignedToLocal(),
                 calledFromDataflow);
       }
       Type.MethodType methodTypeAtCallSite = call.site().attributedSignature();
-      if (result instanceof InferenceSuccess successResult) {
+      if (result instanceof InferenceWithTypes successResult) {
         // Repairing dropped nested nullability annotations can itself inspect actual argument
         // types. For diamond constructor arguments, that can re-enter method-type computation for
         // this same invocation while we are still repairing it. In that case, use the already
         // inferred method type and skip the repair on the recursive call.
-        Map<Element, ConstraintSolver.InferredType> inferredTypes =
-            successResult.inferredTypesForSite(invocationTree);
         Set<Element> topLevelOnlyVariables = new LinkedHashSet<>();
         for (Type variable : forAllType.tvars) {
-          if (!(inferredTypes.get(variable.tsym) instanceof ConstraintSolver.FullInferredType)) {
+          if (!successResult.fullTypesForSite(invocationTree).containsKey(variable.tsym)) {
             topLevelOnlyVariables.add(variable.tsym);
           }
         }
@@ -3853,7 +4104,12 @@ public final class GenericsChecks {
         }
         substitutedMethodType =
             TypeSubstitutionUtils.updateMethodTypeWithInferredTypes(
-                methodTypeAtCallSite, methodType, inferredTypes, state, config);
+                methodTypeAtCallSite,
+                methodType,
+                successResult.typeVarNullabilityForSite(invocationTree),
+                successResult.fullTypesForSite(invocationTree),
+                state,
+                config);
         jointlyInferredPolyNullness = successResult.polyNullnessByInvocation.get(invocationTree);
       } else {
         // Inference failed; use the call-site type without inferred nullability substitutions.
@@ -3890,7 +4146,7 @@ public final class GenericsChecks {
    *     parameters whose type is a type variable of the method)
    * @param methodTypeAtCallSite the method type for the generic method as inferred by javac at the
    *     call site
-   * @param topLevelOnlyVariables method variables without a full substitution, eligible for repair
+   * @param topLevelOnlyVariables variables without a certified full substitution
    * @param invocationPath the path to the invocation tree, or null if not available
    * @param state the visitor state
    * @return {@code methodTypeAtCallSite} with nested nullability restored from actual arguments
@@ -4226,7 +4482,10 @@ public final class GenericsChecks {
       @Nullable TreePath path,
       VisitorState state,
       boolean calledFromDataflow) {
-    Nullness cached = separatelyInferredPolyNullness.get(invocationTree);
+    Nullness cached =
+        okToCacheInferenceResult(calledFromDataflow)
+            ? separatelyInferredPolyNullness.get(invocationTree)
+            : null;
     if (cached != null) {
       return cached;
     }
@@ -4249,6 +4508,9 @@ public final class GenericsChecks {
         PolyNullInference.substituteInferenceVariables(
             inferenceContext, inferenceVariables, state, config);
     Set<Tree> nestedCalls = new LinkedHashSet<>();
+    solver.recordInferenceSiteInput(invocationTree, substitutedMethodType);
+    solver.recordInferenceSiteInput(invocationTree, inferenceContext.inferenceMethodType());
+    activeInferenceSolvers.add(solver);
     try {
       addPolyNullResultConstraintsFromDirectAssignmentContext(
           invocationTree, inferenceContext, path, solver, state, calledFromDataflow);
@@ -4261,11 +4523,13 @@ public final class GenericsChecks {
           nestedCalls,
           new IdentityHashMap<>(),
           calledFromDataflow);
-      Map<ConstraintSolver.InferenceVariable, ConstraintSolver.InferredType> solution =
-          solver.solve();
+      ConstraintSolver.Solution solution = solver.solve();
       Nullness resolved =
           PolyNullInference.resolveContext(invocationTree, inferenceContext, solution, config);
-      if (!calledFromDataflow) {
+      if (resolved != null
+          && solution.isCompleteForSite(invocationTree)
+          && solution.inputDependencies().isIndependentForSite(invocationTree)
+          && okToCacheInferenceResult(calledFromDataflow)) {
         separatelyInferredPolyNullness.put(invocationTree, resolved);
       }
       return resolved;
@@ -4276,6 +4540,8 @@ public final class GenericsChecks {
           state,
           calledFromDataflow);
       return config.warnOnGenericInferenceFailure() ? null : Nullness.NULLABLE;
+    } finally {
+      activeInferenceSolvers.remove(activeInferenceSolvers.size() - 1);
     }
   }
 
@@ -4424,18 +4690,23 @@ public final class GenericsChecks {
     // If generic method invocation
     if (!invokedMethodSymbol.getTypeParameters().isEmpty()) {
       // Substitute the argument types within the MethodType
+      CallSiteInfo site = CallSiteInfo.create((ExpressionTree) tree);
       ResolvedCall call =
           new ResolvedCall(
-              CallSiteInfo.create((ExpressionTree) tree),
+              site,
               invokedMethodSymbol,
               executableTypeAsMember(
-                  invokedMethodSymbol, typeOrNullIfRawNonArray(enclosingType), state));
+                  invokedMethodSymbol, typeOrNullIfRawNonArray(enclosingType), state),
+              site.attributedResult());
       // A method inherited through a raw superclass can have an erased, non-generic executable.
       Type.MethodType methodType =
           call.executableType() instanceof Type.ForAll
               ? substituteTypeArgsInGenericMethodType(call, null, state, false)
               : modelResolvedSignature(call, call.signature(), null, false, null, state, false);
       List<Type> substitutedParamTypes = methodType.getParameterTypes();
+      if (hasInferredNullableParameterRoot(paramIndex, invokedMethodSymbol, tree)) {
+        return Nullness.NULLABLE;
+      }
       // If this condition evaluates to false, we fall through to the subsequent logic, to handle
       // type variables declared on the enclosing class
       if (substitutedParamTypes != null
@@ -4465,6 +4736,29 @@ public final class GenericsChecks {
     }
 
     return getGenericMethodParameterNullness(paramIndex, invokedMethodSymbol, enclosingType, state);
+  }
+
+  /**
+   * Reads a solved root qualifier without certifying an opaque captured Java shape. An explicit
+   * non-null occurrence still overrides the inferred qualifier; nested positions use normal
+   * compatibility checking rather than this root-only bridge.
+   */
+  private boolean hasInferredNullableParameterRoot(
+      int index, Symbol.MethodSymbol method, Tree call) {
+    Type parameter = method.type.getParameterTypes().get(index);
+    if (!(parameter instanceof Type.TypeVar variable)
+        || GenericsUtils.isAnnotatedAsNonNull(parameter, config)) {
+      return false;
+    }
+    InferenceResult result = inferenceResultsBySite.get(call);
+    if (result == null) {
+      result = diagnosticInferenceResults.get(call);
+    }
+    if (result instanceof InferenceWithTypes withTypes) {
+      Type candidate = withTypes.typeVarNullabilityForSite(call).get(variable.asElement());
+      return candidate != null && GenericsUtils.isAnnotatedAsNullable(candidate, config);
+    }
+    return false;
   }
 
   /**
@@ -4972,6 +5266,8 @@ public final class GenericsChecks {
    */
   public void clearCache() {
     inferenceResultsBySite.clear();
+    diagnosticInferenceResults.clear();
+    reportedNestedUpperBoundViolations.clear();
     separatelyInferredPolyNullness.clear();
     sitesWithReportedInferenceFailures.clear();
     inferredPolyExpressionTypes.clear();
