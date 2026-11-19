@@ -719,9 +719,9 @@ public class TypeSubstitutionUtils {
    * <p>Unlike {@link #updateMethodTypeWithInferredNullability}, this replaces type-variable
    * occurrences with the inferred types themselves rather than only overlaying their annotations.
    * Explicit nullability annotations on each original occurrence take precedence over the inferred
-   * top-level annotation; nested annotations of the replacement are retained. Solver fallback values
-   * that are annotated declared type variables remain symbolic: their upper bounds are not used as
-   * replacement types. Variables absent from the inference map are left unchanged.
+   * top-level annotation; nested annotations of the replacement are retained. Solver fallback
+   * values that are annotated declared type variables remain symbolic: their upper bounds are not
+   * used as replacement types. Variables absent from the inference map are left unchanged.
    *
    * @param methodType the original method-reference type, which may still contain type variables
    * @param inferredTypes complete inferred substitutions for this method-reference site
@@ -1730,7 +1730,7 @@ public class TypeSubstitutionUtils {
       return t;
     }
 
-    /** Restores root nullness while preserving unrelated target metadata and compiler ownership. */
+    /** Restores root nullness without changing other metadata or mutating shared javac types. */
     private Type typeWithAnnot(Type t, Attribute.TypeCompound annot) {
       return typeWithInferredRoot(t, annot.type, config);
     }

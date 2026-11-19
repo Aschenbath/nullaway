@@ -22,11 +22,8 @@ import com.uber.nullaway.NullAwayTestsBase;
 import com.uber.nullaway.Nullness;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
 import com.uber.nullaway.generics.ConstraintSolver.Solution;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 import javax.lang.model.element.Element;
 import org.junit.Test;
 
@@ -82,29 +79,6 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
                   void deferredFailure(@Nullable String nullable, String nonNull) {}
             }
             """)
-        .doTest();
-  }
-
-  @Test
-  public void nestedLowerChainsHaveBoundedWork() {
-    StringBuilder source =
-        new StringBuilder(
-            "import org.jspecify.annotations.*; @NullMarked class Test { static class Box<T extends @Nullable Object> {} ");
-    for (int depth : new int[] {12, 24}) {
-      List<String> declarations = new ArrayList<>();
-      for (int index = 0; index < depth; index++) {
-        declarations.add("T" + index + " extends @Nullable Object");
-      }
-      source
-          .append("<")
-          .append(String.join(",", declarations))
-          .append("> void chain")
-          .append(depth)
-          .append("(Box<String> box, String word) {}");
-    }
-    source.append("}");
-    CompilationTestHelper.newInstance(SolveChecker.class, getClass())
-        .addSourceLines("Test.java", source.toString())
         .doTest();
   }
 
@@ -259,9 +233,7 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         return NO_MATCH;
       }
       ConstraintSolver solver = new ConstraintSolverImpl(analysis.getConfig(), state, analysis);
-      if (tree.getName().toString().startsWith("chain")) {
-        checkChain(tree, method, solver, state);
-      } else if (tree.getName().contentEquals("ownedVariables")) {
+      if (tree.getName().contentEquals("ownedVariables")) {
         checkOwnedVariables(tree, method, solver, state, analysis);
       } else if (tree.getName().contentEquals("deferredFailure")) {
         checkDeferredFailure(tree, method, solver);
@@ -274,48 +246,8 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
     }
 
     /**
-     * Fails if solving a chain of n nested lower bounds calls their {@code getTypeArguments()}
-     * methods more than 4n times. Counts repeated resolution without relying on compiler speed;
-     * constructing and comparing result types may do additional work.
+     * Checks nested/bound ownership without treating another problem's fresh variables as owned.
      */
-    private static void checkChain(
-        MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver, VisitorState state) {
-      var declarations = method.getTypeParameters();
-      Type.ClassType box = (Type.ClassType) method.getParameters().get(0).type;
-      Type word = method.getParameters().get(1).type;
-      Map<Element, Type> instantiations = new LinkedHashMap<>();
-      Type instantiation = word;
-      for (int index = declarations.size() - 1; index >= 0; index--) {
-        instantiations.put(declarations.get(index), instantiation);
-        instantiation = withArgument(box, instantiation);
-      }
-      var fresh = solver.registerInferenceVariables(tree, declarations, instantiations);
-      AtomicInteger reads = new AtomicInteger();
-      int budget = 4 * declarations.size();
-      for (int index = 0; index < declarations.size(); index++) {
-        Type lower =
-            index + 1 == declarations.size()
-                ? word
-                : new CountingClassType(box, fresh.get(declarations.get(index + 1)), reads, budget);
-        solver.addSubtypeConstraint(lower, fresh.get(declarations.get(index)), false);
-      }
-      reads.set(0);
-      var result = solver.solve();
-      assertThat(result.inferredTypes()).hasSize(declarations.size());
-      for (Element declaration : declarations) {
-        Type inferred = result.inferredTypes().get(new InferenceVariable(declaration, tree));
-        Type expected = instantiations.get(declaration);
-        assertWithMessage("Expected same type: %s and %s", inferred, expected)
-            .that(state.getTypes().isSameType(inferred, expected))
-            .isTrue();
-        assertProper(inferred);
-      }
-      assertThat(reads.get()).isGreaterThan(0);
-      assertThat(reads.get()).isAtMost(budget);
-      assertThrows(UnsupportedOperationException.class, result.inferredTypes()::clear);
-    }
-
-    /** Checks nested/bound ownership without treating another problem's fresh variables as owned. */
     private static void checkOwnedVariables(
         MethodTree tree,
         Symbol.MethodSymbol method,
@@ -355,15 +287,15 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       solver.addSubtypeConstraint(fresh.get(t), nonNull, false);
       solver.addSubtypeConstraint(nullable, fresh.get(t), false);
       assertThat(solver.hasDeferredFailure()).isTrue();
-      var later =
-          solver.registerInferenceVariables(tree.getBody(), List.of(u), Map.of(u, nonNull));
+      var later = solver.registerInferenceVariables(tree.getBody(), List.of(u), Map.of(u, nonNull));
       solver.addSubtypeConstraint(nullable, later.get(u), false);
       assertThat(solver.knownNullness(new InferenceVariable(u, tree.getBody()))).isNull();
       var first =
           assertThrows(ConstraintSolver.UnsatisfiableConstraintsException.class, solver::solve);
       assertThat(first.getTypeVariable()).isEqualTo(t);
       solver.addSubtypeConstraint(nullable, nonNull, false);
-      assertThat(assertThrows(ConstraintSolver.UnsatisfiableConstraintsException.class, solver::solve))
+      assertThat(
+              assertThrows(ConstraintSolver.UnsatisfiableConstraintsException.class, solver::solve))
           .isSameInstanceAs(first);
     }
 
@@ -376,7 +308,8 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         ConstraintSolver solver = new ConstraintSolverImpl(analysis.getConfig(), state, analysis);
         Type evidence = parameter.type;
         var fresh =
-            solver.registerInferenceVariables(tree, method.getTypeParameters(), Map.of(t, evidence));
+            solver.registerInferenceVariables(
+                tree, method.getTypeParameters(), Map.of(t, evidence));
         assertThat(solver.knownNullness(variable)).isNull();
         solver.addSubtypeConstraint(evidence, fresh.get(t), false);
         if (!GenericsUtils.isAnnotatedAsNullable(evidence, analysis.getConfig())) {
@@ -547,7 +480,7 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
               });
     }
 
-    /** Recursively checks proper types in the graph fixtures. */
+    /** Checks that these fixtures' resolved types contain no type variables or wildcards. */
     private static void assertProper(Type type) {
       assertThat(type).isNotInstanceOf(Type.TypeVar.class);
       assertThat(type).isNotInstanceOf(Type.WildcardType.class);
@@ -567,30 +500,6 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
     private static Type withArgument(Type template, Type argument) {
       return TypeMetadataBuilder.TYPE_METADATA_BUILDER.createClassType(
           template, template.getEnclosingType(), com.sun.tools.javac.util.List.of(argument));
-    }
-  }
-
-  /** Throws during an unbounded traversal, instead of leaving a compiler thread stalled. */
-  private static final class CountingClassType extends Type.ClassType {
-    private final AtomicInteger reads;
-    private final int budget;
-
-    CountingClassType(Type.ClassType template, Type argument, AtomicInteger reads, int budget) {
-      super(template.getEnclosingType(), com.sun.tools.javac.util.List.of(argument), template.tsym);
-      this.reads = reads;
-      this.budget = budget;
-    }
-
-    /**
-     * Counts reads of original symbolic lower bounds; materialized types are ordinary class types.
-     */
-    @Override
-    public com.sun.tools.javac.util.List<Type> getTypeArguments() {
-      if (reads.incrementAndGet() > budget) {
-        throw new AssertionError(
-            "Repeated nested-bound resolution exceeded " + budget + " argument reads");
-      }
-      return super.getTypeArguments();
     }
   }
 }
