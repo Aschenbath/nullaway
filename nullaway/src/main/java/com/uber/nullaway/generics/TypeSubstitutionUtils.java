@@ -246,14 +246,14 @@ public class TypeSubstitutionUtils {
       // no updates to perform
       return typeToUpdate;
     }
-    // step 1
+
     Type inferredNullabilitySubstituted =
         substituteInferredTypesForTypeVariables(origType, typeVarNullability, state, config);
-    // step 2
+
     Type origExplicitAnnotationsRestored =
         restoreExplicitNullabilityAnnotations(
             origType, inferredNullabilitySubstituted, state.getTypes(), config);
-    // step 3
+
     // TODO optimize these steps to avoid doing so many substitutions in the future, if needed
     return restoreExplicitNullabilityAnnotations(
         origExplicitAnnotationsRestored, typeToUpdate, state.getTypes(), config);
@@ -346,11 +346,11 @@ public class TypeSubstitutionUtils {
         if (inferred instanceof ConstraintSolver.Substitution substitution) {
           inferredTypes.append(substitution.type());
         } else {
-          ConstraintSolver.TopLevelOnly root = (ConstraintSolver.TopLevelOnly) inferred;
+          ConstraintSolver.TopLevelOnly topLevelOnly = (ConstraintSolver.TopLevelOnly) inferred;
           inferredTypes.append(
               typeWithAnnot(
                   tv,
-                  root.nullness() == NULLABLE
+                  topLevelOnly.nullness() == NULLABLE
                       ? GenericsChecks.getSyntheticNullableAnnotType(state)
                       : GenericsChecks.getSyntheticNonNullAnnotType(state)));
         }

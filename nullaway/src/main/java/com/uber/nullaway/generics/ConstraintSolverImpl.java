@@ -49,14 +49,6 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
    */
   private final Map<Element, InferenceVariable> inferenceVariables = new LinkedHashMap<>();
 
-  /**
-   * Allows javac instantiations to be supplied after adding constraints. Reusing a site's symbols
-   * avoids rebuilding variables and rebinding collected constraints. Production callers currently
-   * register each site once per solver, including PolyNull inference.
-   */
-  private final IdentityHashMap<Tree, Map<Element, Type.TypeVar>> freshVariablesBySite =
-      new IdentityHashMap<>();
-
   public ConstraintSolverImpl(Config config, VisitorState state, NullAway analysis) {
     this.config = config;
     this.handler = analysis.getHandler();
@@ -106,15 +98,6 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
   @Override
   public Map<Element, Type.TypeVar> registerInferenceVariables(
       Tree site, List<? extends Element> typeVariables, Map<Element, Type> javacInstantiations) {
-    Map<Element, Type.TypeVar> existing = freshVariablesBySite.get(site);
-    if (existing != null) {
-      Verify.verify(
-          existing.size() == typeVariables.size() && existing.keySet().containsAll(typeVariables),
-          "Repeated inference registration must use the same declarations");
-      fullTypeBounds.register(site, existing, javacInstantiations);
-      return existing;
-    }
-
     // First create all the fresh type variables, since the upper bound of one type variable can
     // refer to others, e.g., <T extends Comparable<T>> or <T, U extends T>.
     Map<Element, Type.TypeVar> fresh = new LinkedHashMap<>();
@@ -140,7 +123,6 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     }
 
     fullTypeBounds.register(site, fresh, javacInstantiations);
-    freshVariablesBySite.put(site, fresh);
     return fresh;
   }
 

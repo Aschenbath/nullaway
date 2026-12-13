@@ -1711,7 +1711,7 @@ public final class GenericsChecks {
       typeParameters.add(polyNullContext.inferenceVariable().asElement());
     }
     // The method-select type supplies javac's inferred type arguments for method calls.
-    // Constructors and generic method references use root-only inference.
+    // Constructors and generic method references use top-level-only inference.
     Map<Element, Type> javacInstantiations =
         callTree instanceof MethodInvocationTree invocation
             ? JavacInstantiations.inferInstantiations(
@@ -3001,37 +3001,6 @@ public final class GenericsChecks {
       parentPath = conditionalPath.getParentPath();
     }
     return conditionalPath;
-  }
-
-  /**
-   * Caches inferred lambda and method-reference targets for unmarked calls, whose argument checks
-   * are skipped. Resolves the receiver when scanning the call, after enclosing lambda parameters
-   * have their final types.
-   */
-  public void cacheInferredFunctionalArgumentTypesForUnmarkedCall(
-      Symbol.MethodSymbol methodSymbol,
-      Tree tree,
-      List<? extends ExpressionTree> actualParams,
-      VisitorState state) {
-    if (!(inferredTypeVarNullabilityForGenericCalls.get(tree) instanceof InferenceSuccess)
-        || actualParams.stream()
-            .map(ASTHelpers::stripParentheses)
-            .noneMatch(
-                argument ->
-                    argument instanceof LambdaExpressionTree
-                        || argument instanceof MemberReferenceTree)) {
-      return;
-    }
-    Type.MethodType methodType = getInvokedMethodTypeAtCall(methodSymbol, tree, null, state, false);
-    new InvocationArguments(tree, methodType)
-        .forEach(
-            (argumentWithParentheses, argPos, formalParamType, unused) -> {
-              ExpressionTree argument = ASTHelpers.stripParentheses(argumentWithParentheses);
-              if (argument instanceof LambdaExpressionTree
-                  || argument instanceof MemberReferenceTree) {
-                maybeStorePolyExpressionTypeFromTarget(argument, formalParamType, state);
-              }
-            });
   }
 
   /**

@@ -35,7 +35,9 @@ import org.jspecify.annotations.Nullable;
  * <p>Uses recorded bounds and variable-to-variable constraints only. For example, given {@code
  * List<@Nullable String> <: T <: List<U>}, it does not infer a bound on {@code U} from these two
  * bounds on {@code T}. Unsupported types, recursive nested dependencies, or conflicting nested
- * annotations leave only top-level nullability; see {@link #resolveType} for unsupported types.
+ * annotations leave only top-level nullability; see {@link #resolveType} for unsupported types. A
+ * dependent declared bound, such as {@code U extends T} in {@code <T, U extends T>}, also leaves
+ * {@code U} with only top-level nullability.
  */
 final class FullTypeBounds {
   private final Config config;
@@ -65,10 +67,7 @@ final class FullTypeBounds {
     this.inferenceVariables = inferenceVariables;
   }
 
-  /**
-   * Records declared bounds and javac instantiations for a site's fresh variables. Re-registration
-   * preserves bounds and updates only supplied instantiations.
-   */
+  /** Records declared bounds and javac instantiations for a site's fresh variables. */
   void register(
       Tree site,
       Map<Element, Type.TypeVar> freshVariables,
@@ -165,11 +164,12 @@ final class FullTypeBounds {
       }
       Type candidate = null;
       for (Type resolved : resolvedBounds) {
-        Type projected = project(javacInstantiation, resolved, fromLower);
-        if (projected == null) {
+        Type transferred = transferBoundNullability(javacInstantiation, resolved, fromLower);
+        if (transferred == null) {
           return null;
         }
-        candidate = candidate == null ? projected : merge(candidate, projected, fromLower, true);
+        candidate =
+            candidate == null ? transferred : merge(candidate, transferred, fromLower, true);
         if (candidate == null) {
           return null;
         }
@@ -178,7 +178,7 @@ final class FullTypeBounds {
         // No lower or upper bound is available to infer nested nullability.
         return null;
       }
-      // Projection and merging already make each lower bound compatible with the candidate:
+      // Nullability transfer and merging make each lower bound compatible with the candidate:
       // covariant nullability is joined, and invariant annotations must agree.
       List<Type> resolvedUpper =
           fromLower
@@ -202,7 +202,8 @@ final class FullTypeBounds {
           return null;
         }
       }
-      // The top-level nullability solver handles modeled declaration-bound overrides.
+      // Top-level nullability comes from the solver, which applies library bound models;
+      // the bounds here decide nested nullability.
       Type inferred = annotate(candidate, nullability.get(variable) == Nullness.NULLABLE);
       completed.put(variable, inferred);
       return inferred;
@@ -343,13 +344,14 @@ final class FullTypeBounds {
    * {@code ArrayList<@Nullable String>} can supply annotations for {@code List<String>}, but {@code
    * List<ArrayList<String>>} cannot supply them for {@code List<List<String>>}.
    */
-  private @Nullable Type project(Type javacInstantiation, Type bound, boolean covariant) {
+  private @Nullable Type transferBoundNullability(
+      Type javacInstantiation, Type bound, boolean covariant) {
     if (javacInstantiation instanceof NoType) {
       return javacInstantiation;
     }
     if (javacInstantiation instanceof Type.ArrayType array
         && bound instanceof Type.ArrayType actual) {
-      Type element = project(array.elemtype, actual.elemtype, covariant);
+      Type element = transferBoundNullability(array.elemtype, actual.elemtype, covariant);
       return element == null
           ? null
           : annotate(TYPE_METADATA_BUILDER.createArrayType(array, element), nullable(bound));
@@ -370,14 +372,16 @@ final class FullTypeBounds {
           || clazz.getTypeArguments().size() != actual.getTypeArguments().size()) {
         return null;
       }
-      Type enclosing = project(clazz.getEnclosingType(), actual.getEnclosingType(), false);
+      Type enclosing =
+          transferBoundNullability(clazz.getEnclosingType(), actual.getEnclosingType(), false);
       if (enclosing == null) {
         return null;
       }
       ListBuffer<Type> arguments = new ListBuffer<>();
       for (int i = 0; i < clazz.getTypeArguments().size(); i++) {
         Type argument =
-            project(clazz.getTypeArguments().get(i), actual.getTypeArguments().get(i), false);
+            transferBoundNullability(
+                clazz.getTypeArguments().get(i), actual.getTypeArguments().get(i), false);
         if (argument == null) {
           return null;
         }
@@ -394,8 +398,8 @@ final class FullTypeBounds {
   }
 
   /**
-   * Merges bounds projected onto the same javac instantiation: joins lower or meets upper
-   * nullability at covariant positions, returning null for invariant annotation conflicts.
+   * Merges bounds after transferring nullability to javac's instantiation: joins lower or meets
+   * upper nullability at covariant positions, returning null for invariant annotation conflicts.
    */
   private @Nullable Type merge(Type first, Type second, boolean lower, boolean covariant) {
     if (!covariant && nullable(first) != nullable(second)) {

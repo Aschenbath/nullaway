@@ -71,17 +71,51 @@ public class JavacInstantiationsTests {
         .doTest();
   }
 
+  @Test
+  public void assertionFailuresBecomeDiagnosticsAndDoNotStopLaterFixtures() {
+    CompilationTestHelper.newInstance(InstantiationChecker.class, getClass())
+        .addSourceLines(
+            "Host.java",
+            """
+            import java.util.List;
+            class Host<F> {
+              class Inner {}
+              // BUG: Diagnostic contains: assertionFailureFirst: expected fixture assertion
+              <T> void assertionFailureFirst() {}
+              <T, U> void parameterOnly(List<String> strings, List<T> unresolved,
+                  List<? extends T> wildcard, T[] array, Host<T>.Inner inner, F fixed) {}
+              // BUG: Diagnostic contains: assertionFailureSecond: expected fixture assertion
+              <T> void assertionFailureSecond() {}
+            }
+            """)
+        .doTest();
+  }
+
   /** Exercises one named matching rule with real symbols and synthetic executable views. */
   @BugPattern(summary = "Checks javac instantiations", severity = SUGGESTION)
   public static final class InstantiationChecker extends BugChecker
       implements BugChecker.MethodTreeMatcher {
 
-    /** Checks that inconsistent or unresolved matches do not discard independent instantiations. */
+    /** Reports assertion failures as diagnostics so later fixtures are still checked. */
     @Override
     public Description matchMethod(MethodTree tree, VisitorState state) {
+      try {
+        return checkMethod(tree, state);
+      } catch (AssertionError failed) {
+        return buildDescription(tree)
+            .setMessage(tree.getName() + ": " + failed.getMessage())
+            .build();
+      }
+    }
+
+    /** Checks that inconsistent or unresolved matches do not discard independent instantiations. */
+    private Description checkMethod(MethodTree tree, VisitorState state) {
       Symbol.MethodSymbol method = ASTHelpers.getSymbol(tree);
       if (method == null || method.getTypeParameters().isEmpty()) {
         return NO_MATCH;
+      }
+      if (tree.getName().toString().startsWith("assertionFailure")) {
+        throw new AssertionError("expected fixture assertion");
       }
       Element t = method.getTypeParameters().get(0);
       Type variable = ((Symbol) t).type;

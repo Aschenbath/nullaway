@@ -1,11 +1,10 @@
 package com.uber.nullaway.generics;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.errorprone.BugPattern.SeverityLevel.SUGGESTION;
 import static com.google.errorprone.matchers.Description.NO_MATCH;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.google.common.base.VerifyException;
 import com.google.errorprone.BugPattern;
 import com.google.errorprone.CompilationTestHelper;
 import com.google.errorprone.ErrorProneFlags;
@@ -21,7 +20,6 @@ import com.uber.nullaway.Nullness;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import javax.lang.model.element.Element;
 import org.junit.Test;
@@ -68,12 +66,27 @@ public class FullTypeBoundsTests {
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void wildcardInstantiation(List<?> instantiation_lower) {}
+              // Matching wildcard shapes are still unsupported after aligning the nominal lower.
+              // BUG: Diagnostic contains: No result
+              static <T extends @Nullable Object, U extends @Nullable Object>
+                  void sharedWildcardLowerShape(List<List<?>> instantiation, WildcardLists lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void capturedInstantiation(List<?> capture_instantiation_lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void conflictingInvariantBounds(List<@Nullable String> instantiation_lower, List<String> lower) {}
+              // A third lower bound must not erase the conflict between the first two.
+              // BUG: Diagnostic contains: No result
+              static <T extends @Nullable Object, U extends @Nullable Object>
+                  void conflictingLowersBeforeAgreeingLower(
+                      List<@Nullable String> instantiation_lower,
+                      List<String> lower_conflicting,
+                      List<@Nullable String> lower_agreeing) {}
+              // BUG: Diagnostic contains: No result
+              static <T extends @Nullable Object, U extends @Nullable Object>
+                  void invariantNestedSubclassLower(
+                      List<List<String>> instantiation, List<ArrayList<String>> lower) {}
               // List<@Nullable String> <: alpha <: List<beta> must not solve beta by incorporation.
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
@@ -189,58 +202,59 @@ public class FullTypeBoundsTests {
                       @Nullable List<? extends String> lower_topLevelFallback,
                       @Nullable List<? extends @Nullable String> instantiation_upper) {}
 
-              // Unsupported javac instantiations, each with an independently resolvable lower bound.
+              // Unsupported javac instantiations, each with an independently supported lower bound.
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void wildcardInstantiationWithProperBound(List<?> instantiation, List<String> lower) {}
+                  void wildcardInstantiationWithSupportedBound(List<?> instantiation, List<String> lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void capturedInstantiationWithProperBound(List<?> capture_instantiation, List<String> lower) {}
+                  void capturedInstantiationWithSupportedBound(List<?> capture_instantiation, List<String> lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void rawInstantiationWithProperBound(List instantiation, List<String> lower) {}
+                  void rawInstantiationWithSupportedBound(List instantiation, List<String> lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void erroneousInstantiationWithProperBound(List<String> erroneous_instantiation, List<String> lower) {}
+                  void erroneousInstantiationWithSupportedBound(List<String> erroneous_instantiation, List<String> lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void wildcardArrayInstantiationWithProperBound(List<?>[] instantiation, List<String>[] lower) {}
+                  void wildcardArrayInstantiationWithSupportedBound(List<?>[] instantiation, List<String>[] lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void wildcardEnclosingInstantiationWithProperBound(Outer<?>.Inner instantiation, Outer<String>.Inner lower) {}
+                  void wildcardEnclosingInstantiationWithSupportedBound(Outer<?>.Inner instantiation, Outer<String>.Inner lower) {}
 
               // Supported javac instantiations, each with an independently unsupported bound.
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithWildcardLower(List<String> instantiation, List<?> lower) {}
+                  void supportedInstantiationWithWildcardLower(List<String> instantiation, List<?> lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithCapturedLower(List<String> instantiation, List<?> capture_lower) {}
+                  void supportedInstantiationWithCapturedLower(List<String> instantiation, List<?> capture_lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithRawLower(List<String> instantiation, List lower) {}
+                  void supportedInstantiationWithRawLower(List<String> instantiation, List lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithErroneousLower(List<String> instantiation, List<String> erroneous_lower) {}
-              // The subclass itself is proper; only its projection to List exposes the wildcard.
+                  void supportedInstantiationWithErroneousLower(List<String> instantiation, List<String> erroneous_lower) {}
+              // The subclass itself is supported; its List supertype exposes the unsupported wildcard.
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithProjectedWildcardLower(List<List<String>> instantiation, WildcardLists lower) {}
+                  void supportedInstantiationWithProjectedWildcardLower(List<List<String>> instantiation, WildcardLists lower) {}
+
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithWildcardArrayLower(List<String>[] instantiation, List<?>[] lower) {}
+                  void supportedInstantiationWithWildcardArrayLower(List<String>[] instantiation, List<?>[] lower) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithWildcardEnclosingLower(Outer<String>.Inner instantiation, Outer<?>.Inner lower) {}
+                  void supportedInstantiationWithWildcardEnclosingLower(Outer<String>.Inner instantiation, Outer<?>.Inner lower) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithWildcardUpper(List<String> instantiation_lower, List<?> upper) {}
+                  void supportedInstantiationWithWildcardUpper(List<String> instantiation_lower, List<?> upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithErroneousUpper(List<String> instantiation_lower, List<String> erroneous_upper) {}
+                  void supportedInstantiationWithErroneousUpper(List<String> instantiation_lower, List<String> erroneous_upper) {}
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void properInstantiationWithWildcardEnclosingUpper(Outer<String>.Inner instantiation_lower, Outer<?>.Inner upper) {}
+                  void supportedInstantiationWithWildcardEnclosingUpper(Outer<String>.Inner instantiation_lower, Outer<?>.Inner upper) {}
             }
             """)
         .doTest();
@@ -290,7 +304,7 @@ public class FullTypeBoundsTests {
   }
 
   @Test
-  public void repeatedRegistrationRetainsFreshVariablesAndConstraints() {
+  public void assertionFailureDoesNotStopLaterFixtures() {
     CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
         .addSourceLines(
             "Test.java",
@@ -298,16 +312,12 @@ public class FullTypeBoundsTests {
             import java.util.List;
             import org.jspecify.annotations.Nullable;
             class Test {
+              // Resolving T changes the array, deliberately failing the identity assertion.
+              // BUG: Diagnostic contains: reuseAssertionFailure:
+              static <T> void reuseAssertionFailure(T[] unchanged) {}
+              // BUG: Diagnostic contains: Substitution
               static <T extends @Nullable Object, U extends @Nullable Object>
-                  void repeatedKeepsLower(List<@Nullable String> first, List<String> later) {}
-              static <T extends @Nullable Object, U extends @Nullable Object>
-                  void repeatedKeepsUpper(List<String> first, List<@Nullable String> later) {}
-              static <T extends @Nullable Object, U extends @Nullable Object>
-                  void repeatedAddsLower(List<@Nullable String> first, List<String> later) {}
-              static <T extends @Nullable Object, U extends @Nullable Object>
-                  void repeatedKeepsInstantiation(List<@Nullable String> first) {}
-              static <T extends @Nullable Object, U extends @Nullable Object>
-                  void repeatedReceivesInstantiation(List<@Nullable String> first) {}
+                  void afterAssertionFailure(List<@Nullable String> instantiation_lower) {}
             }
             """)
         .doTest();
@@ -329,6 +339,20 @@ public class FullTypeBoundsTests {
       if (method == null || method.getTypeParameters().isEmpty()) {
         return NO_MATCH;
       }
+      try {
+        return checkMethod(tree, method, state);
+      } catch (AssertionError failed) {
+        return buildDescription(tree.getTypeParameters().get(0))
+            .setMessage(tree.getName() + ": " + failed.getMessage())
+            .build();
+      }
+    }
+
+    /**
+     * Checks one fixture, allowing assertion failures to be reported without stopping traversal.
+     */
+    private Description checkMethod(
+        MethodTree tree, Symbol.MethodSymbol method, VisitorState state) {
       NullAway analysis =
           new NullAway(
               ErrorProneFlags.fromMap(
@@ -346,10 +370,7 @@ public class FullTypeBoundsTests {
         checkDependentDeclaration(tree, method, solver, analysis);
         return NO_MATCH;
       }
-      if (name.startsWith("repeated")) {
-        checkRepeatedRegistration(tree, method, solver, state, analysis);
-        return NO_MATCH;
-      }
+
       Type firstType = method.getParameters().head.type;
       Element t = method.getTypeParameters().get(0);
       Element u = method.getTypeParameters().get(1);
@@ -417,7 +438,9 @@ public class FullTypeBoundsTests {
       if (result instanceof ConstraintSolver.Substitution) {
         Type inferred = fullTypes.get(new InferenceVariable(t, tree));
         assertThat(inferred).isNotNull();
-        assertThat(state.getTypes().isSameType(inferred, instantiation)).isTrue();
+        assertWithMessage("Inferred type %s must match instantiation %s", inferred, instantiation)
+            .that(state.getTypes().isSameType(inferred, instantiation))
+            .isTrue();
         assertThat(inferred.getAnnotationMirrors())
             .hasSize(hasRole(firstParameter, "marker") ? 2 : 1);
         if (hasRole(firstParameter, "marker")) {
@@ -466,7 +489,10 @@ public class FullTypeBoundsTests {
                   Map.of(t, new ConstraintSolver.Substitution(inferred)),
                   state,
                   analysis.getConfig());
-          assertThat(state.getTypes().isSameType(published, instantiation)).isTrue();
+          assertWithMessage(
+                  "Published type %s must match instantiation %s", published, instantiation)
+              .that(state.getTypes().isSameType(published, instantiation))
+              .isTrue();
           assertThat(
                   GenericsUtils.isAnnotatedAsNullable(
                       published.getTypeArguments().head, analysis.getConfig()))
@@ -498,7 +524,9 @@ public class FullTypeBoundsTests {
                 target, ((Symbol) t).type, Map.of(), state, analysis.getConfig());
         assertThat(GenericsUtils.isAnnotatedAsNullable(omitted, analysis.getConfig())).isFalse();
 
-        assertThat(state.getTypes().isSameType(instantiation, target)).isTrue();
+        assertWithMessage("Instantiation %s must match target %s", instantiation, target)
+            .that(state.getTypes().isSameType(instantiation, target))
+            .isTrue();
         Type unchecked =
             TypeSubstitutionUtils.updateTypeWithInferredTypes(
                 target,
@@ -608,74 +636,6 @@ public class FullTypeBoundsTests {
       assertThat(full).doesNotContainKey(new InferenceVariable(u, tree));
       if (throughEdge) {
         assertThat(full).doesNotContainKey(new InferenceVariable(v, tree));
-      }
-    }
-
-    /**
-     * Checks that re-registration preserves bounds and identities and accepts late instantiations.
-     */
-    private static void checkRepeatedRegistration(
-        MethodTree tree,
-        Symbol.MethodSymbol method,
-        ConstraintSolver solver,
-        VisitorState state,
-        NullAway analysis) {
-      Element t = method.getTypeParameters().get(0);
-      Element u = method.getTypeParameters().get(1);
-      Type first = method.getParameters().get(0).type;
-      Map<Element, Type> instantiations = Map.of(t, first, u, first);
-      boolean receivesInstantiation = tree.getName().contentEquals("repeatedReceivesInstantiation");
-      Map<Element, Type.TypeVar> initial =
-          solver.registerInferenceVariables(
-              tree, method.getTypeParameters(), receivesInstantiation ? Map.of() : instantiations);
-      if (tree.getName().contentEquals("repeatedKeepsUpper")) {
-        solver.addSubtypeConstraint(initial.get(t), first, false);
-      } else {
-        solver.addSubtypeConstraint(first, initial.get(t), false);
-      }
-      // A later visit must accept newly supplied instantiations without losing earlier bounds.
-      // An empty map must instead retain any previously supplied instantiations.
-      Map<Element, Type.TypeVar> repeated =
-          solver.registerInferenceVariables(
-              tree, method.getTypeParameters(), receivesInstantiation ? instantiations : Map.of());
-      assertThat(repeated.get(t)).isSameInstanceAs(initial.get(t));
-      assertThat(repeated.get(u)).isSameInstanceAs(initial.get(u));
-      assertThat(solver.registerInferenceVariables(tree, List.of(u, t), Map.of()))
-          .isSameInstanceAs(initial);
-      assertThrows(
-          VerifyException.class,
-          () -> solver.registerInferenceVariables(tree, List.of(t), Map.of()));
-      assertThrows(
-          VerifyException.class,
-          () -> solver.registerInferenceVariables(tree, List.of(t, method), Map.of()));
-
-      assertThat(
-              solver
-                  .registerInferenceVariables(tree, method.getTypeParameters(), instantiations)
-                  .get(t))
-          .isSameInstanceAs(initial.get(t));
-      if (method.getParameters().size() == 2) {
-        Type later = method.getParameters().get(1).type;
-        if (tree.getName().contentEquals("repeatedKeepsLower")) {
-          solver.addSubtypeConstraint(repeated.get(t), later, false);
-        } else {
-          solver.addSubtypeConstraint(later, repeated.get(t), false);
-        }
-      }
-      var solution = solver.solve();
-      Map<InferenceVariable, Type> full = substitutions(solution);
-      if (tree.getName().contentEquals("repeatedKeepsInstantiation") || receivesInstantiation) {
-        assertThat(solution.get(new InferenceVariable(t, tree)))
-            .isInstanceOf(ConstraintSolver.Substitution.class);
-        Type inferred = full.get(new InferenceVariable(t, tree));
-        assertThat(inferred).isNotNull();
-        assertThat(state.getTypes().isSameType(inferred, first)).isTrue();
-        assertThat(
-                GenericsUtils.isAnnotatedAsNullable(
-                    inferred.getTypeArguments().head, analysis.getConfig()))
-            .isTrue();
-      } else {
-        assertThat(full).isEmpty();
       }
     }
 

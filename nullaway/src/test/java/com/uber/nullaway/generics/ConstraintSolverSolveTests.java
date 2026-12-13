@@ -1,6 +1,7 @@
 package com.uber.nullaway.generics;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.errorprone.BugPattern.SeverityLevel.SUGGESTION;
 import static com.google.errorprone.matchers.Description.NO_MATCH;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,6 +52,24 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
             import org.jspecify.annotations.Nullable;
             class Test {
               <T> void qualifiers(@Nullable String nullable, String nonNull) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void assertionFailuresBecomeDiagnosticsAndDoNotStopLaterFixtures() {
+    CompilationTestHelper.newInstance(SolveChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import org.jspecify.annotations.Nullable;
+            class Test {
+              // BUG: Diagnostic contains: assertionFailureFirst: expected fixture assertion
+              <T> void assertionFailureFirst() {}
+              <T> void qualifiers(@Nullable String nullable, String nonNull) {}
+              // BUG: Diagnostic contains: assertionFailureSecond: expected fixture assertion
+              <T> void assertionFailureSecond() {}
             }
             """)
         .doTest();
@@ -179,12 +198,26 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
   @BugPattern(summary = "Checks constraint solver solve contracts", severity = SUGGESTION)
   public static final class SolveChecker extends BugChecker
       implements BugChecker.MethodTreeMatcher {
-    /** Checks substitutions directly, including types that diagnostics alone would not expose. */
+    /** Reports assertion failures as diagnostics so later fixtures are still checked. */
     @Override
     public Description matchMethod(MethodTree tree, VisitorState state) {
+      try {
+        return checkMethod(tree, state);
+      } catch (AssertionError failed) {
+        return buildDescription(tree)
+            .setMessage(tree.getName() + ": " + failed.getMessage())
+            .build();
+      }
+    }
+
+    /** Checks substitutions directly, including types that diagnostics alone would not expose. */
+    private Description checkMethod(MethodTree tree, VisitorState state) {
       Symbol.MethodSymbol method = ASTHelpers.getSymbol(tree);
       if (method == null || method.getTypeParameters().isEmpty()) {
         return NO_MATCH;
+      }
+      if (tree.getName().toString().startsWith("assertionFailure")) {
+        throw new AssertionError("expected fixture assertion");
       }
       NullAway analysis =
           new NullAway(
@@ -248,7 +281,9 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       assertThat(result).hasSize(declarations.size());
       for (Element declaration : declarations) {
         Substitution inferred = (Substitution) result.get(new InferenceVariable(declaration, tree));
-        assertThat(state.getTypes().isSameType(inferred.type(), instantiations.get(declaration)))
+        Type expected = instantiations.get(declaration);
+        assertWithMessage("Expected same type: %s and %s", inferred.type(), expected)
+            .that(state.getTypes().isSameType(inferred.type(), expected))
             .isTrue();
         assertSupportedSubstitution(inferred.type());
       }
@@ -317,7 +352,9 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         upper =
             TypeSubstitutionUtils.substituteTypeVariables(
                 upper, Map.of(t, word), state.getTypes(), analysis.getConfig());
-        assertThat(state.getTypes().isSubtype(word, upper)).isTrue();
+        assertWithMessage("Expected subtype: %s <: %s", word, upper)
+            .that(state.getTypes().isSubtype(word, upper))
+            .isTrue();
       } else {
         if (name.equals("concreteLowerBeforeCycle")) {
           solver.addSubtypeConstraint(box, fresh.get(t), false);

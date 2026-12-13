@@ -28,9 +28,9 @@ public interface ConstraintSolver {
   record InferenceVariable(Element typeVariable, Tree site) {}
 
   /**
-   * Registers the type variables whose nullability is inferred at {@code site}. Must be called
-   * before adding constraints involving these variables; type variables not registered via this
-   * method are treated as fixed types.
+   * Registers the type variables whose nullability is inferred at {@code site}. Must be called once
+   * per site in an inference problem, before adding constraints involving these variables; type
+   * variables not registered via this method are treated as fixed types.
    *
    * <p>Returns a fresh type variable for each declared type variable. Callers must substitute these
    * fresh type variables for the declared ones in all types used to generate constraints for {@code
@@ -40,17 +40,12 @@ public interface ConstraintSolver {
    * retain the original declaration for library-modeled bound nullability, even when a separate
    * inference problem treats the fresh variables as fixed types.
    *
-   * <p>Re-registering a site with the same declarations returns its existing fresh variables and
-   * retains all constraints. Passing different declarations fails verification. Supplied javac
-   * instantiations replace earlier entries; omitted entries leave earlier entries unchanged.
-   * Separate inference problems use separate solvers.
-   *
    * @param site the tree whose type arguments are inferred
    * @param typeVariables the declared type variables inferred at {@code site}
    * @param javacInstantiations javac's inferred type arguments, keyed by declared variable; any
-   *     variable may be omitted and then receives at most a {@link TopLevelOnly} result unless an
-   *     earlier registration supplied its instantiation. These types supply Java structure only;
-   *     their nullness annotations are not used to generate inference constraints.
+   *     variable may be omitted and then receives at most a {@link TopLevelOnly} result. These
+   *     types supply Java structure only; their nullness annotations are not used to generate
+   *     inference constraints.
    * @return a map from each declared type variable to its fresh type variable for {@code site}
    */
   Map<Element, Type.TypeVar> registerInferenceVariables(
@@ -164,8 +159,9 @@ public interface ConstraintSolver {
    *
    * <p>A full substitution requires javac's instantiation to be a non-raw class or array type,
    * including enclosing types, without wildcards, captures, or fixed type variables. A dependency
-   * cycle or disagreement at an invariant position, such as lower bounds {@code List<String>} and
-   * {@code List<@Nullable String>}, leaves only top-level nullability available. See {@link
+   * cycle, a declared bound that names another inference variable (as in {@code <T, U extends T>}),
+   * or disagreement at an invariant position, such as lower bounds {@code List<String>} and {@code
+   * List<@Nullable String>}, leaves only top-level nullability available. See {@link
    * FullTypeBounds} for the resolution rules.
    *
    * @return inferred type arguments keyed by call-specific inference variables
