@@ -15,7 +15,11 @@ import com.uber.nullaway.Config;
 import java.util.IdentityHashMap;
 import java.util.Map;
 
-/** Marks unspecified nullness at nested positions in unmarked method signatures for comparison. */
+/**
+ * Marks type uses whose nullness is unspecified in unmarked method signatures with a synthetic type
+ * annotation. The nested nullness comparisons accept either nullness at a marked component and
+ * still compare its nested components.
+ */
 @SuppressWarnings({"ReferenceEquality", "TypeEquals"}) // Compare javac type objects by identity.
 final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
   private static final String MARKER_NAME = "nullaway.synthetic.UnspecifiedNullness";
