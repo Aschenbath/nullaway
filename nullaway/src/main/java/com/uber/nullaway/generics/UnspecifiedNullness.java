@@ -43,9 +43,10 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
   }
 
   /**
-   * Marks nested type uses in an unmarked method declaration before substituting type arguments.
-   * The method's root parameter and return nullness and its type-variable bounds are kept for their
-   * separate checks.
+   * Marks unqualified type arguments, array elements, and wildcard bounds in an unmarked method
+   * signature before substitution. A bare wildcard carries the marker for its implicit bound.
+   * Preserves explicit nullness annotations, root parameter and return nullness, and method
+   * type-variable bounds. Reuses the result for the same declaration type within a compilation.
    */
   static Type markMethodType(Type declarationType, VisitorState state, Config config) {
     return MARKED_METHOD_TYPES
