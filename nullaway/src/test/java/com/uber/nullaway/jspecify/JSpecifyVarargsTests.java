@@ -774,7 +774,7 @@ public class JSpecifyVarargsTests extends NullAwayTestsBase {
   }
 
   @Test
-  public void restrictiveAnnotationsVarargsLambdaUsesArrayNullness() {
+  public void restrictiveAnnotationsVarargsLambdaChecksElementNullness() {
     makeHelper()
         .addSourceLines(
             "Test.java",
@@ -791,8 +791,15 @@ public class JSpecifyVarargsTests extends NullAwayTestsBase {
                 @NullUnmarked
                 void apply(@Nullable Object @NonNull... inputs);
               }
-              void test() {
+              void nullableElements() {
                 RestrictiveVarargsFi fi =
+                    (@Nullable Object[] inputs) -> {
+                      inputs.toString();
+                    };
+              }
+              void nonNullElements() {
+                RestrictiveVarargsFi fi =
+                    // BUG: Diagnostic contains: Parameter has type Object [], but overridden method has parameter type @Nullable Object @NonNull []
                     (Object[] inputs) -> {
                       inputs.toString();
                     };

@@ -435,34 +435,64 @@ public class GenericLambdaTests extends NullAwayTestsBase {
         .doTest();
   }
 
-  /**
-   * Type-argument nullness of an explicit lambda parameter is compared only against a marked
-   * functional interface method, as for the parameters of an overriding method.
-   */
   @Test
-  public void explicitlyTypedLambdaParameterTypeArgumentsCheckedOnlyAgainstMarkedInterface() {
+  public void explicitlyTypedLambdaParametersHonorUnmarkedInterfaceAnnotations() {
     makeHelper()
         .addSourceLines(
             "Test.java",
             """
             package com.uber;
+            import org.jspecify.annotations.NonNull;
             import org.jspecify.annotations.NullMarked;
             import org.jspecify.annotations.NullUnmarked;
             import org.jspecify.annotations.Nullable;
             import java.util.List;
+            import java.util.Map;
             @NullMarked
             class Test {
               @NullUnmarked
               interface UnmarkedFi {
                 void apply(List<String> list);
               }
+              @NullUnmarked
+              interface UnmarkedNullableFi {
+                void apply(List<List<@Nullable String>> list);
+              }
+              @NullUnmarked
+              interface UnmarkedNonNullFi {
+                void apply(List<@NonNull String> list);
+              }
               interface MarkedFi {
                 void apply(List<String> list);
               }
-              void unmarked() {
+              interface Parent<T extends @Nullable Object> {
+                void apply(T value);
+              }
+              @NullUnmarked
+              interface InheritedFi extends Parent<Map<String, @Nullable String>> {}
+
+              void unspecifiedTypeArgument() {
                 UnmarkedFi nullableElements = (List<@Nullable String> list) -> {};
               }
-              void marked() {
+              void matchingExplicitNullableUnderUnspecifiedTypeArgument() {
+                UnmarkedNullableFi nullableElements = (List<List<@Nullable String>> list) -> {};
+              }
+              void mismatchedExplicitNullableUnderUnspecifiedTypeArgument() {
+                // BUG: Diagnostic contains: Parameter has type List<List<String>>, but overridden method has parameter type List<List<@Nullable String>>
+                UnmarkedNullableFi nonNullElements = (List<List<String>> list) -> {};
+              }
+              void mismatchedExplicitNonNullTypeArgument() {
+                // BUG: Diagnostic contains: Parameter has type List<@Nullable String>, but overridden method has parameter type List<@NonNull String>
+                UnmarkedNonNullFi nullableElements = (List<@Nullable String> list) -> {};
+              }
+              void matchingInheritedTypeArgument() {
+                InheritedFi nullableEntries = (Map<@Nullable String, @Nullable String> map) -> {};
+              }
+              void mismatchedInheritedTypeArgument() {
+                // BUG: Diagnostic contains: Parameter has type Map<String, String>, but overridden method has parameter type Map<String, @Nullable String>
+                InheritedFi nonNullEntries = (Map<String, String> map) -> {};
+              }
+              void mismatchedMarkedTypeArgument() {
                 // BUG: Diagnostic contains: Parameter has type List<@Nullable String>, but overridden method has parameter type List<String>
                 MarkedFi nullableElements = (List<@Nullable String> list) -> {};
               }

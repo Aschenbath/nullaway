@@ -3234,8 +3234,8 @@ public final class GenericsChecks {
             state, this, config, handler, overrideSupertypePreparer(state, annotationInfo));
     checkTypeParameterNullnessForOverridingMethodReturnType(
         tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
-    checkTypeParameterNullnessForOverridingMethodParameterType(
-        tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
+    checkOverridingParameterTypeNullness(
+        tree.getParameters(), overriddenMethodType, overriddenMethodUnannotated, state, visitor);
     if (!overriddenMethodUnannotated) {
       checkMethodTypeVariableUpperBoundNullnessForOverriding(
           tree, overridingMethod, overriddenMethod, overriddenMethodType, state);
@@ -3244,11 +3244,10 @@ public final class GenericsChecks {
 
   /**
    * Checks the nullability of type arguments and array elements in the declared parameter types of
-   * an explicitly typed lambda against the functional interface method, as for the parameters of an
-   * overriding method (see {@link #checkTypeParameterNullnessForOverridingMethodParameterType}). An
-   * implicitly typed parameter takes its type from the functional interface method, so it is not
-   * checked, and neither is a parameter of a lambda whose functional interface method is in
-   * {@code @NullUnmarked} or unannotated code. Only called in JSpecify mode.
+   * an explicitly typed lambda against the instantiated functional interface method. Unspecified
+   * components accept either nullness and their nested components are still checked. Implicitly
+   * typed parameters take their types from the functional interface method. Only called in JSpecify
+   * mode.
    *
    * @param tree the lambda
    * @param fiMethod the functional interface method the lambda implements
@@ -3256,77 +3255,78 @@ public final class GenericsChecks {
    */
   public void checkTypeParameterNullnessForExplicitLambdaParameters(
       LambdaExpressionTree tree, Symbol.MethodSymbol fiMethod, VisitorState state) {
-    if (((JCTree.JCLambda) tree).paramKind != JCTree.JCLambda.ParameterKind.EXPLICIT
-        || CodeAnnotationInfo.instance(state.context)
-            .isSymbolUnannotated(fiMethod, config, handler)) {
+    if (((JCTree.JCLambda) tree).paramKind != JCTree.JCLambda.ParameterKind.EXPLICIT) {
       return;
     }
     Type targetType = typeOrNullIfRawNonArray(getPolyExpressionType(tree));
     if (targetType == null) {
       return;
     }
-    Type.MethodType fiMethodType =
-        handler.onOverrideMethodType(
-            fiMethod,
-            TypeSubstitutionUtils.memberType(state.getTypes(), targetType, fiMethod, config)
-                .asMethodType(),
-            state,
-            null);
-    List<? extends VariableTree> parameters = tree.getParameters();
-    List<Type> fiParameterTypes = fiMethodType.getParameterTypes();
-    for (int i = 0; i < parameters.size(); i++) {
-      VariableTree parameter = parameters.get(i);
-      Type parameterType = getTreeType(parameter, state);
-      Type fiParameterType = fiParameterTypes.get(i);
-      // allow contravariant subtyping
-      if (parameterType != null
-          && !subtypeParameterNullability(parameterType, fiParameterType, state)) {
-        reportInvalidOverridingMethodParamTypeError(
-            parameter,
-            fiParameterType,
-            parameterType,
-            /* overriddenMethodUnannotated= */ false,
-            state);
-      }
-    }
+    CodeAnnotationInfo annotationInfo = CodeAnnotationInfo.instance(state.context);
+    boolean fiMethodUnannotated = annotationInfo.isSymbolUnannotated(fiMethod, config, handler);
+    var prepareSupertype = overrideSupertypePreparer(state, annotationInfo);
+    Type fiMethodType =
+        getModeledOverrideSignature(
+            targetType, fiMethod, fiMethodUnannotated, prepareSupertype, state);
+    CheckIdenticalNullabilityVisitor visitor =
+        new CheckIdenticalNullabilityVisitor(state, this, config, handler, prepareSupertype);
+    checkOverridingParameterTypeNullness(
+        tree.getParameters(), fiMethodType, fiMethodUnannotated, state, visitor);
   }
 
   /**
    * Returns the overridden method type in the overriding class context with library models applied.
-   *
-   * <p>Marks unspecified nested types in unmarked method signatures and unmarked supertype clauses
-   * before substitution. Library models can then supply nullness at the modeled positions.
-   *
-   * <p>The {@link Type.ForAll} wrapper must be retained for subsequent checks of method type
-   * variable bounds, while handlers operate on its underlying {@link Type.MethodType}.
    *
    * @param overridingMethod symbol of the overriding method
    * @param overriddenMethod symbol of the overridden method
    * @param state visitor state
    * @return the substituted, modeled overridden method type
    */
-  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
   public Type getModeledOverriddenMethodType(
       Symbol.MethodSymbol overridingMethod,
       Symbol.MethodSymbol overriddenMethod,
       VisitorState state) {
-    Type typeForSymbol = getTypeForSymbol(overridingMethod.owner, state);
+    Type site =
+        Objects.requireNonNullElse(
+            getTypeForSymbol(overridingMethod.owner, state), overridingMethod.owner.type);
     CodeAnnotationInfo annotationInfo = CodeAnnotationInfo.instance(state.context);
+    return getModeledOverrideSignature(
+        site,
+        overriddenMethod,
+        annotationInfo.isSymbolUnannotated(overriddenMethod, config, handler),
+        overrideSupertypePreparer(state, annotationInfo),
+        state);
+  }
+
+  /**
+   * Returns the instantiated signature for an override or lambda parameter check. Marks unspecified
+   * nested components in unmarked method signatures and supertype clauses before substitution and
+   * applies library models to the substituted signature. Preserves the {@link Type.ForAll} wrapper
+   * for method type-variable bound checks.
+   *
+   * @param site the overriding class or instantiated functional interface
+   * @param method the overridden method or functional interface method
+   * @param methodUnannotated whether the method is declared in unmarked code
+   * @param prepareSupertype function that marks unspecified components in supertype clauses
+   * @param state the visitor state
+   */
+  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
+  private Type getModeledOverrideSignature(
+      Type site,
+      Symbol.MethodSymbol method,
+      boolean methodUnannotated,
+      BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype,
+      VisitorState state) {
     Type declarationType =
-        annotationInfo.isSymbolUnannotated(overriddenMethod, config, handler)
-            ? UnspecifiedNullness.markMethodType(overriddenMethod.type, state, config)
-            : overriddenMethod.type;
+        methodUnannotated
+            ? UnspecifiedNullness.markMethodType(method.type, state, config)
+            : method.type;
     Type substitutedMethodType =
         TypeSubstitutionUtils.memberType(
-            state.getTypes(),
-            typeForSymbol != null ? typeForSymbol : overridingMethod.owner.type,
-            overriddenMethod,
-            declarationType,
-            config,
-            overrideSupertypePreparer(state, annotationInfo));
+            state.getTypes(), site, method, declarationType, config, prepareSupertype);
     Type.MethodType methodType = substitutedMethodType.asMethodType();
     Type.MethodType modeledMethodType =
-        handler.onOverrideMethodType(overriddenMethod, methodType, state, null);
+        handler.onOverrideMethodType(method, methodType, state, null);
     if (modeledMethodType == methodType) {
       return substitutedMethodType;
     }
@@ -4624,33 +4624,34 @@ public final class GenericsChecks {
   }
 
   /**
-   * Reports incompatible nested nullness in an overriding method's parameter types.
+   * Reports incompatible nested nullness in the parameter types of an overriding method or lambda.
    *
-   * @param tree tree for overriding method
-   * @param overriddenMethodType type of the overridden method
+   * @param parameters the overriding method or lambda parameter declarations
+   * @param overriddenMethodType instantiated signature of the overridden or functional interface
+   *     method
    * @param overriddenMethodUnannotated whether the diagnostic should show explicit non-null
    *     annotations on the overridden type
    * @param state the visitor state
    * @param visitor the nested comparison visitor that preserves unspecified nullness from supertype
    *     clauses
    */
-  private void checkTypeParameterNullnessForOverridingMethodParameterType(
-      MethodTree tree,
+  private void checkOverridingParameterTypeNullness(
+      List<? extends VariableTree> parameters,
       Type overriddenMethodType,
       boolean overriddenMethodUnannotated,
       VisitorState state,
       CheckIdenticalNullabilityVisitor visitor) {
-    List<? extends VariableTree> methodParameters = tree.getParameters();
     List<Type> overriddenMethodParameterTypes = overriddenMethodType.getParameterTypes();
-    for (int i = 0; i < methodParameters.size(); i++) {
-      Type overridingMethodParameterType = getTreeType(methodParameters.get(i), state);
+    for (int i = 0; i < parameters.size(); i++) {
+      VariableTree parameter = parameters.get(i);
+      Type overridingMethodParameterType = getTreeType(parameter, state);
       Type overriddenMethodParameterType = overriddenMethodParameterTypes.get(i);
       if (overridingMethodParameterType != null) {
         // allow contravariant subtyping
         if (!subtypeParameterNullability(
             overridingMethodParameterType, overriddenMethodParameterType, state, visitor)) {
           reportInvalidOverridingMethodParamTypeError(
-              methodParameters.get(i),
+              parameter,
               overriddenMethodParameterType,
               overridingMethodParameterType,
               overriddenMethodUnannotated,
