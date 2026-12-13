@@ -126,8 +126,7 @@ public final class NestedTypePathUpdater extends Types.MapVisitor<Integer> {
       Type updatedUpperBound =
           TypeSubstitutionUtils.typeWithAnnot(
               formalTypeVariable.getUpperBound(), annotationOrReplacementType);
-      return TypeSubstitutionUtils.replaceImplicitWildcardUpperBound(
-          t, formalTypeVariable, updatedUpperBound);
+      return replaceImplicitUpperBound(t, formalTypeVariable, updatedUpperBound, pathIndex);
     }
     NestedAnnotationInfo.TypePathEntry entry = typePath.get(pathIndex);
     if (entry.kind() != NestedAnnotationInfo.TypePathEntry.Kind.WILDCARD_BOUND) {
@@ -144,9 +143,10 @@ public final class NestedTypePathUpdater extends Types.MapVisitor<Integer> {
               t.bound, "unbounded wildcard has no corresponding formal type variable");
       Type upperBound = formalTypeVariable.getUpperBound();
       Type updatedUpperBound = upperBound.accept(this, pathIndex + 1);
-      return updatedUpperBound == upperBound
-          ? t
-          : TypeSubstitutionUtils.replaceUnboundedWildcardUpperBound(t, updatedUpperBound);
+      if (updatedUpperBound == upperBound) {
+        return t;
+      }
+      return replaceImplicitUpperBound(t, formalTypeVariable, updatedUpperBound, pathIndex + 1);
     }
     if (boundIndex == 0 && t.kind == BoundKind.EXTENDS) {
       Type newBound = t.type.accept(this, pathIndex + 1);
@@ -157,6 +157,19 @@ public final class NestedTypePathUpdater extends Types.MapVisitor<Integer> {
       return newBound == t.type ? t : TYPE_METADATA_BUILDER.createWildcardType(t, newBound);
     }
     return t;
+  }
+
+  /**
+   * Copies the wildcard with the updated upper bound. The model specifies the bound's own nullness
+   * when its path ends at {@code boundPathIndex}. A model inside the bound preserves the use-site
+   * default.
+   */
+  private Type.WildcardType replaceImplicitUpperBound(
+      Type.WildcardType wildcard, Type.TypeVar formal, Type upperBound, int boundPathIndex) {
+    return boundPathIndex == typePath.size()
+        ? TypeSubstitutionUtils.replaceImplicitWildcardUpperBoundFromModel(
+            wildcard, formal, upperBound)
+        : TypeSubstitutionUtils.replaceImplicitWildcardUpperBound(wildcard, formal, upperBound);
   }
 
   /**
@@ -192,8 +205,7 @@ public final class NestedTypePathUpdater extends Types.MapVisitor<Integer> {
         updatedWildcard = TYPE_METADATA_BUILDER.createWildcardType(wildcard, updatedBound);
       } else {
         // The capture supplies the resolved upper bound, including receiver substitutions.
-        updatedWildcard =
-            TypeSubstitutionUtils.replaceImplicitWildcardUpperBound(wildcard, t, updatedUpperBound);
+        updatedWildcard = replaceImplicitUpperBound(wildcard, t, updatedUpperBound, pathIndex);
       }
       return TYPE_METADATA_BUILDER.createDetachedCapturedType(
           t, updatedWildcard, updatedUpperBound);

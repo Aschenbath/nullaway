@@ -2640,7 +2640,9 @@ public final class GenericsChecks {
       boolean isLHSNullableAnnotated = isNullableAnnotated(lhsComponentType);
       boolean isRHSNullableAnnotated = isNullableAnnotated(rhsComponentType);
       // an array of @Nullable references is _not_ a subtype of an array of @NonNull references
-      if (isRHSNullableAnnotated && !isLHSNullableAnnotated) {
+      if (isRHSNullableAnnotated
+          && !isLHSNullableAnnotated
+          && !UnspecifiedNullness.eitherUnspecified(lhsComponentType, rhsComponentType)) {
         return false;
       }
       if (lhsComponentType.getKind().equals(TypeKind.ARRAY)
@@ -3198,9 +3200,8 @@ public final class GenericsChecks {
    * Checks that type parameter nullability is consistent between an overriding method and the
    * corresponding overridden method.
    *
-   * <p>Nothing is checked when the overridden method is in {@code @NullUnmarked} or unannotated
-   * code: nullness of its type arguments and type-variable bounds is unspecified, as for the
-   * arguments of a call to such a method.
+   * <p>Nested parameter and return types are checked using the nullness of their individual type
+   * components. Method type-variable bounds are checked only for marked overridden methods.
    *
    * @param tree A method tree to check
    * @param overridingMethod A symbol of the overriding method
@@ -3215,15 +3216,13 @@ public final class GenericsChecks {
       Symbol.MethodSymbol overriddenMethod,
       Type overriddenMethodType,
       VisitorState state) {
-    if (!analysis.getConfig().isJSpecifyMode()
-        || CodeAnnotationInfo.instance(state.context)
-            .isSymbolUnannotated(overriddenMethod, config, handler)) {
-      return;
-    }
     checkTypeParameterNullnessForOverridingMethodReturnType(tree, overriddenMethodType, state);
     checkTypeParameterNullnessForOverridingMethodParameterType(tree, overriddenMethodType, state);
-    checkMethodTypeVariableUpperBoundNullnessForOverriding(
-        tree, overridingMethod, overriddenMethod, overriddenMethodType, state);
+    if (!CodeAnnotationInfo.instance(state.context)
+        .isSymbolUnannotated(overriddenMethod, config, handler)) {
+      checkMethodTypeVariableUpperBoundNullnessForOverriding(
+          tree, overridingMethod, overriddenMethod, overriddenMethodType, state);
+    }
   }
 
   /**
@@ -3274,6 +3273,9 @@ public final class GenericsChecks {
   /**
    * Returns the overridden method type in the overriding class context with library models applied.
    *
+   * <p>For an unmarked method, marks unspecified nested declaration types before substituting the
+   * receiver's type arguments. Library models can then supply nullness at the modeled positions.
+   *
    * <p>The {@link Type.ForAll} wrapper must be retained for subsequent checks of method type
    * variable bounds, while handlers operate on its underlying {@link Type.MethodType}.
    *
@@ -3288,12 +3290,18 @@ public final class GenericsChecks {
       Symbol.MethodSymbol overriddenMethod,
       VisitorState state) {
     Type typeForSymbol = getTypeForSymbol(overridingMethod.owner, state);
+    Type declarationType =
+        CodeAnnotationInfo.instance(state.context)
+                .isSymbolUnannotated(overriddenMethod, config, handler)
+            ? UnspecifiedNullness.markMethodType(overriddenMethod.type, state, config)
+            : overriddenMethod.type;
     Type substitutedMethodType =
         TypeSubstitutionUtils.memberType(
             state.getTypes(),
             typeForSymbol != null ? typeForSymbol : overridingMethod.owner.type,
             overriddenMethod,
-            analysis.getConfig());
+            declarationType,
+            config);
     Type.MethodType methodType = substitutedMethodType.asMethodType();
     Type.MethodType modeledMethodType =
         handler.onOverrideMethodType(overriddenMethod, methodType, state, null);

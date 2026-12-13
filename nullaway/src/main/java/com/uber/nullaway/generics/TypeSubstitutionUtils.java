@@ -97,13 +97,20 @@ public class TypeSubstitutionUtils {
    * @return the type of {@code sym} as a member of {@code t}
    */
   public static Type memberType(Types types, Type t, Symbol sym, Config config) {
+    return memberType(types, t, sym, sym.type, config);
+  }
+
+  /**
+   * Computes the member type using {@code declarationType} as the source of annotations on the
+   * member's declaration.
+   */
+  static Type memberType(Types types, Type t, Symbol sym, Type declarationType, Config config) {
     // javac's memberType needs a class type: a type variable or capture is replaced by its upper
     // bound, captured as javac does for a member access, so a wildcard in the bound such as
     // B extends Box<? extends T> gives the member the capture of that wildcard
     Type site = t instanceof DeclaredType ? t : types.capture(types.skipTypeVars(t, true));
-    Type origType = sym.type;
     Type memberType = types.memberType(site, sym);
-    Type annotationSource = origType;
+    Type annotationSource = declarationType;
     if (site instanceof Type.ClassType classType
         && !classType.isRaw()
         && sym.owner instanceof Symbol.ClassSymbol owner
@@ -119,7 +126,7 @@ public class TypeSubstitutionUtils {
         // if its return type is declared as @NonNull T
         annotationSource =
             restoreExplicitNullabilityAnnotations(
-                origType, asMemberOfAnnotatedOwner, types, config);
+                declarationType, asMemberOfAnnotatedOwner, types, config);
       }
     }
     // Here, annotationSource is the type of the member in the superclass with all proper
@@ -162,10 +169,9 @@ public class TypeSubstitutionUtils {
   /**
    * Returns a copy of an unbounded wildcard with a new implicit upper bound.
    *
-   * <p>Under JSpecify, an unbounded wildcard uses the upper bound of the formal type variable to
-   * which it is passed. javac stores that formal type variable in {@link Type.WildcardType#bound}.
-   * This method copies both the wildcard and that type variable before updating the latter's upper
-   * bound, so the wildcard remains unbounded and shared javac types are not mutated.
+   * <p>javac stores the formal type variable used to compute the effective upper bound in {@link
+   * Type.WildcardType#bound}. Copying the wildcard and that type variable lets callers update the
+   * bound without mutating shared javac types.
    *
    * @param wildcard the unbounded wildcard to copy
    * @param upperBound the new implicit upper bound
@@ -217,6 +223,32 @@ public class TypeSubstitutionUtils {
         TYPE_METADATA_BUILDER.createWildcardType(wildcard, wildcard.type);
     updatedWildcard.bound = updatedFormalTypeVariable;
     return updatedWildcard;
+  }
+
+  /**
+   * Replaces an implicit upper bound whose top-level nullness is specified by a library model. The
+   * model supersedes any use-site default on the bare wildcard.
+   */
+  public static Type.WildcardType replaceImplicitWildcardUpperBoundFromModel(
+      Type.WildcardType wildcard, Type.TypeVar typeVariable, Type upperBound) {
+    return replaceImplicitWildcardUpperBound(
+        removeUnspecifiedWildcardBound(wildcard), typeVariable, upperBound);
+  }
+
+  /** Removes the use-site default for the implicit upper bound from the wildcard's metadata. */
+  private static Type.WildcardType removeUnspecifiedWildcardBound(Type.WildcardType wildcard) {
+    boolean unspecified = UnspecifiedNullness.isUnspecified(wildcard);
+    if (!unspecified) { // mutant: equivalent RemoveConditionalMutator_EQUAL_ELSE -- Redundant copy.
+      return wildcard;
+    }
+    List<Attribute.TypeCompound> annotations =
+        List.from(
+            wildcard.getAnnotationMirrors().stream()
+                .filter(annotation -> !UnspecifiedNullness.isMarker(annotation.type))
+                .toList());
+    return (Type.WildcardType)
+        TYPE_METADATA_BUILDER.cloneTypeWithMetadata(
+            wildcard, TYPE_METADATA_BUILDER.create(annotations));
   }
 
   /**
@@ -696,6 +728,11 @@ public class TypeSubstitutionUtils {
       if (!(other instanceof Type.WildcardType wildcardType)) {
         return restoreWildcardUpperBoundAnnotation(wt, wt.bound, other);
       }
+      if (UnspecifiedNullness.isUnspecified(wildcardType)) {
+        return wt.kind == BoundKind.EXTENDS
+            ? restoreWildcardUpperBoundAnnotation(wt, wt.bound, wildcardType)
+            : updateDirectNullabilityAnnotationsForType(wt, wildcardType);
+      }
       // Unbounded and super wildcards have an implicit upper bound on the formal type variable.
       if (wt.kind != BoundKind.EXTENDS
           && wildcardType.kind == wt.kind
@@ -914,7 +951,8 @@ public class TypeSubstitutionUtils {
         }
         String qualifiedName = annot.type.tsym.getQualifiedName().toString();
         if (Nullness.isNullableAnnotation(qualifiedName, config)
-            || Nullness.isNonNullAnnotation(qualifiedName, config)) {
+            || Nullness.isNonNullAnnotation(qualifiedName, config)
+            || UnspecifiedNullness.isMarker(annot.type)) {
           return typeWithAnnot(t, annot);
         }
       }

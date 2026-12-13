@@ -231,8 +231,8 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
    * Returns whether the actual type argument on the right is contained by the formal type argument
    * on the left, following the JLS 4.5.1 notion of type-argument containment but interpreted with
    * <a href="https://jspecify.dev/docs/spec/#subtyping">JSpecify's nullability-aware subtype
-   * relation</a>. Non-wildcard pairs require matching nullability annotations and recursively
-   * matching nested type arguments. Wildcard formals are delegated to {@link #wildcardContains}.
+   * relation</a>. Non-wildcard pairs require matching nullability at each component where both
+   * types specify it. Wildcard formals are delegated to {@link #wildcardContains}.
    *
    * @param lhsTypeArgument the formal type argument on the left
    * @param rhsTypeArgument the actual type argument on the right whose containment is checked
@@ -296,13 +296,14 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
   }
 
   /**
-   * Returns whether two types have identical top-level nullability and compatible nested
-   * nullability.
+   * Checks matching top-level nullability and recursively checks nested nullability. An unspecified
+   * top-level component may match either nullability.
    */
   private boolean haveIdenticalNullability(Type lhsType, Type rhsType) {
     boolean isLHSNullableAnnotated = genericsChecks.isNullableAnnotated(lhsType);
     boolean isRHSNullableAnnotated = genericsChecks.isNullableAnnotated(rhsType);
-    if (isLHSNullableAnnotated != isRHSNullableAnnotated) {
+    if (isLHSNullableAnnotated != isRHSNullableAnnotated
+        && !UnspecifiedNullness.eitherUnspecified(lhsType, rhsType)) {
       return false;
     }
     return lhsType.accept(this, rhsType);
@@ -311,10 +312,10 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
   /**
    * Handles JLS 4.5.1 type-argument containment for wildcard formal type arguments, using
    * NullAway's nullability-aware subtype relation in place of plain Java subtyping. A formal {@code
-   * ? extends S} contains actual arguments whose upper bound is a subtype of {@code S}; a formal
+   * ? extends S} contains actual arguments whose upper bound is a subtype of {@code S}. A formal
    * {@code ? super S} contains concrete actuals {@code T} and wildcard actuals {@code ? super T}
-   * when {@code S <: T}; and a formal {@code ?} is treated as {@code ? extends B}, where {@code B}
-   * is the corresponding type variable's upper bound.
+   * when {@code S <: T}. A bare wildcard uses its effective upper bound for the structural
+   * comparison, while a marker on the wildcard makes that bound's root nullness unspecified.
    *
    * @param lhsWildcard the formal wildcard type argument on the left
    * @param lhsUpperBound the upper bound of {@code lhsWildcard}
@@ -358,7 +359,13 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
     try {
       boolean result =
           switch (lhsWildcard.kind) {
-            case UNBOUND, EXTENDS -> typeArgumentSubtype(lhsUpperBound, rhsUpperBound);
+            case UNBOUND, EXTENDS -> {
+              Type.WildcardType rhsWildcard = GenericsUtils.asWildcard(rhsTypeArgument);
+              boolean unspecifiedBound =
+                  UnspecifiedNullness.isUnspecified(lhsWildcard)
+                      || (rhsWildcard != null && UnspecifiedNullness.isUnspecified(rhsWildcard));
+              yield typeArgumentSubtype(lhsUpperBound, rhsUpperBound, unspecifiedBound);
+            }
             case SUPER -> superWildcardContains(lhsWildcard, rhsTypeArgument);
           };
       // A nested success may rely on an unfinished check, so cache results only after the outer
@@ -399,22 +406,25 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
         return true;
       }
       Type rhsBound = castToNonNull(rhsWildcard.getSuperBound());
-      return typeArgumentSubtype(rhsBound, lhsBound);
+      return typeArgumentSubtype(rhsBound, lhsBound, false);
     }
-    return typeArgumentSubtype(rhsTypeArgument, lhsBound);
+    return typeArgumentSubtype(rhsTypeArgument, lhsBound, false);
   }
 
   /**
-   * Returns whether the actual type argument on the right is a nullability-aware subtype of the
-   * formal type argument on the left. This check first rejects flows from nullable to non-null at
-   * the top level of the type argument, then delegates to {@link
-   * GenericsChecks#subtypeParameterNullability(Type, Type, VisitorState)} for recursive nested
-   * checks.
+   * Checks whether the actual type argument on the right is a nullability-aware subtype of the
+   * formal type argument on the left. An unspecified component permits either nullability at the
+   * root. {@code unspecifiedBound} applies when a bare wildcard carries the marker for its implicit
+   * bound. Nested components are checked by {@link GenericsChecks#subtypeParameterNullability(Type,
+   * Type, VisitorState)}.
    */
-  private boolean typeArgumentSubtype(Type lhsType, Type rhsType) {
+  private boolean typeArgumentSubtype(Type lhsType, Type rhsType, boolean unspecifiedBound) {
     boolean isLHSNullableAnnotated = genericsChecks.isNullableAnnotated(lhsType);
     boolean isRHSNullableAnnotated = genericsChecks.isNullableAnnotated(rhsType);
-    if (isRHSNullableAnnotated && !isLHSNullableAnnotated) {
+    if (isRHSNullableAnnotated
+        && !isLHSNullableAnnotated
+        && !unspecifiedBound
+        && !UnspecifiedNullness.eitherUnspecified(lhsType, rhsType)) {
       return false;
     }
     return genericsChecks.subtypeParameterNullability(lhsType, rhsType, state, this);

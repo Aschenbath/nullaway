@@ -4,6 +4,8 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.errorprone.BugPattern.SeverityLevel.SUGGESTION;
 import static com.google.errorprone.matchers.Description.NO_MATCH;
+import static com.uber.nullaway.libmodel.NestedAnnotationInfo.TypePathEntry.Kind.TYPE_ARGUMENT;
+import static com.uber.nullaway.libmodel.NestedAnnotationInfo.TypePathEntry.Kind.WILDCARD_BOUND;
 
 import com.google.common.collect.ImmutableList;
 import com.google.errorprone.BugPattern;
@@ -14,6 +16,7 @@ import com.google.errorprone.bugpatterns.BugChecker;
 import com.google.errorprone.matchers.Description;
 import com.google.errorprone.suppliers.Supplier;
 import com.google.errorprone.util.ASTHelpers;
+import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.VariableTree;
 import com.sun.tools.javac.code.BoundKind;
 import com.sun.tools.javac.code.Symbol;
@@ -21,6 +24,7 @@ import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.util.Name;
 import com.uber.nullaway.Config;
 import com.uber.nullaway.NullAway;
+import com.uber.nullaway.libmodel.NestedAnnotationInfo.TypePathEntry;
 import com.uber.nullaway.librarymodel.NestedTypePathUpdater;
 import java.util.Map;
 import org.junit.Test;
@@ -30,13 +34,131 @@ import org.junit.runners.JUnit4;
 /**
  * Tests copying mutable javac types and restoring their nullability annotations.
  *
- * <p>These behaviors require types created by an active javac compilation, so each test compiles a
- * small source file with {@link TypeCopyIsolationChecker}. Special field names in that source
- * select the operation that the checker exercises; the assertions themselves run inside the checker
- * while the corresponding javac types are available.
+ * <p>The tests compile small source files so their checkers can exercise and inspect the types
+ * javac creates during compilation.
  */
 @RunWith(JUnit4.class)
 public class TypeSubstitutionUtilsTests {
+
+  @Test
+  public void repeatedUseOfUnmarkedMethodReusesMarkedDeclaration() {
+    CompilationTestHelper.newInstance(UnspecifiedDeclarationChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.List;
+            interface Test {
+              List<String> reused();
+              String rootClass();
+              String[] rootArray();
+              <T> T rootGeneric();
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void libraryModelReplacesUnspecifiedWildcardUpperBound() {
+    CompilationTestHelper.newInstance(UnspecifiedDeclarationChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Target;
+            import java.util.List;
+            interface Test {
+              @Target(ElementType.TYPE_USE) @interface Tag {}
+              interface Box<T extends List<String>> {}
+              Box<@Tag ?> modeled();
+            }
+            """)
+        .doTest();
+  }
+
+  /** Checks reuse of declaration types and precedence of modeled wildcard bounds. */
+  @BugPattern(summary = "Checks unspecified declaration nullness", severity = SUGGESTION)
+  public static final class UnspecifiedDeclarationChecker extends BugChecker
+      implements BugChecker.MethodTreeMatcher {
+    private final Config config =
+        new NullAway(ErrorProneFlags.fromMap(Map.of("NullAway:OnlyNullMarked", "true")))
+            .getConfig();
+
+    @Override
+    public Description matchMethod(MethodTree tree, VisitorState state) {
+      Type declaration = ASTHelpers.getSymbol(tree).type;
+      Type first = UnspecifiedNullness.markMethodType(declaration, state, config);
+      Type returnType = first.getReturnType();
+      if (tree.getName().toString().startsWith("root")) {
+        assertWithMessage("nullness at the root of %s", tree.getName())
+            .that(UnspecifiedNullness.isUnspecified(returnType))
+            .isFalse();
+        if (!(returnType instanceof Type.ArrayType)) {
+          assertThat(first).isSameInstanceAs(declaration);
+        }
+        return NO_MATCH;
+      }
+      assertThat(UnspecifiedNullness.isUnspecified(returnType.getTypeArguments().head)).isTrue();
+      if (tree.getName().contentEquals("reused")) {
+        assertThat(UnspecifiedNullness.markMethodType(declaration, state, config))
+            .isSameInstanceAs(first);
+      } else {
+        checkModeledWildcard(returnType, declaration.getReturnType(), state);
+      }
+      return NO_MATCH;
+    }
+
+    /** Checks that a model of the bound displaces its default at the modeled position only. */
+    private void checkModeledWildcard(
+        Type returnType, Type originalReturnType, VisitorState state) {
+      TypePathEntry typeArgument = new TypePathEntry(TYPE_ARGUMENT, 0);
+      TypePathEntry wildcardBound = new TypePathEntry(WILDCARD_BOUND, 0);
+      Type nullable = GenericsChecks.getSyntheticNullableAnnotType(state);
+      Type.WildcardType originalWildcard =
+          (Type.WildcardType) originalReturnType.getTypeArguments().head;
+      Type.WildcardType markedWildcard = (Type.WildcardType) returnType.getTypeArguments().head;
+      Type.WildcardType copiedWildcard =
+          TypeSubstitutionUtils.replaceUnboundedWildcardUpperBound(
+              markedWildcard, originalWildcard.bound.getUpperBound());
+      assertThat(UnspecifiedNullness.isUnspecified(copiedWildcard)).isTrue();
+      Type.WildcardType explicitWildcard =
+          new Type.WildcardType(
+              originalWildcard.bound.getUpperBound(), BoundKind.EXTENDS, originalWildcard.tsym);
+      Type.WildcardType restoredWildcard =
+          (Type.WildcardType)
+              TypeSubstitutionUtils.restoreExplicitNullabilityAnnotations(
+                  markedWildcard, explicitWildcard, state.getTypes(), config);
+      assertThat(UnspecifiedNullness.isUnspecified(restoredWildcard.getExtendsBound())).isTrue();
+      for (ImmutableList<TypePathEntry> path :
+          ImmutableList.of(
+              ImmutableList.of(typeArgument), ImmutableList.of(typeArgument, wildcardBound))) {
+        Type modeled = NestedTypePathUpdater.addAnnotation(returnType, path, nullable);
+        Type.WildcardType wildcard = (Type.WildcardType) modeled.getTypeArguments().head;
+        assertWithMessage("unspecified bound after applying model at %s", path)
+            .that(UnspecifiedNullness.isUnspecified(wildcard))
+            .isFalse();
+        assertThat(GenericsUtils.isAnnotatedAsNullable(wildcard.bound.getUpperBound(), config))
+            .isTrue();
+        assertThat(wildcard.getAnnotationMirrors())
+            .containsExactlyElementsIn(originalWildcard.getAnnotationMirrors());
+      }
+      Type unchanged =
+          NestedTypePathUpdater.addAnnotation(
+              returnType,
+              ImmutableList.of(typeArgument, wildcardBound, new TypePathEntry(TYPE_ARGUMENT, 1)),
+              nullable);
+      assertThat(unchanged).isSameInstanceAs(returnType);
+      Type modeledNested =
+          NestedTypePathUpdater.addAnnotation(
+              returnType, ImmutableList.of(typeArgument, wildcardBound, typeArgument), nullable);
+      assertThat(UnspecifiedNullness.isUnspecified(modeledNested.getTypeArguments().head)).isTrue();
+      Type captured = state.getTypes().capture(returnType);
+      Type modeledCapture =
+          NestedTypePathUpdater.addAnnotation(captured, ImmutableList.of(typeArgument), nullable);
+      Type.CapturedType capture = (Type.CapturedType) modeledCapture.getTypeArguments().head;
+      assertThat(UnspecifiedNullness.isUnspecified(capture.wildcard)).isFalse();
+      assertThat(GenericsUtils.isAnnotatedAsNullable(capture.getUpperBound(), config)).isTrue();
+    }
+  }
 
   @Test
   public void replaceUnboundedWildcardUpperBoundDoesNotMutateFormalTypeVariable() {

@@ -805,10 +805,6 @@ public class NullAway extends BugChecker
     }
     checkNullableAnnotationPositionInType(
         tree.getModifiers().getAnnotations(), tree.getReturnType(), state);
-    // if the method is overriding some other method,
-    // check that nullability annotations are consistent with
-    // overridden method (if overridden method is in an annotated
-    // package)
     Symbol.MethodSymbol methodSymbol = ASTHelpers.getSymbol(tree);
     handler.onMatchMethod(tree, new MethodAnalysisContext(this, state, methodSymbol));
     boolean isOverriding = ASTHelpers.hasAnnotation(methodSymbol, "java.lang.Override", state);
@@ -822,8 +818,6 @@ public class NullAway extends BugChecker
           modeledOverriddenMethodType =
               genericsChecks.getModeledOverriddenMethodType(
                   methodSymbol, closestOverriddenMethod, state);
-          // Check that any generic type parameters in the return type and parameter types are
-          // identical (invariant) across the overriding and overridden methods
           genericsChecks.checkTypeParameterNullnessForMethodOverriding(
               tree, methodSymbol, closestOverriddenMethod, modeledOverriddenMethodType, state);
         }

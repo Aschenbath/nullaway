@@ -2674,24 +2674,23 @@ public class GenericsTests extends NullAwayTestsBase {
         .doTest();
   }
 
-  /**
-   * Type-argument nullness of an override is compared only against a marked overridden method; the
-   * type arguments of an unmarked one have unspecified nullness, as for the parameters of an
-   * unmarked method a call passes arguments to.
-   */
   @Test
-  public void overrideTypeArgumentNullnessCheckedOnlyAgainstMarkedMethod() {
+  public void nestedOverrideNullnessChecksExplicitAnnotationsInUnmarkedSignatures() {
     makeHelper()
         .addSourceLines(
             "Test.java",
             """
             package com.uber;
+            import java.lang.annotation.ElementType;
+            import java.lang.annotation.Target;
             import java.util.List;
             import org.jspecify.annotations.NullMarked;
             import org.jspecify.annotations.NullUnmarked;
+            import org.jspecify.annotations.NonNull;
             import org.jspecify.annotations.Nullable;
             @NullMarked
             class Test {
+              @Target(ElementType.TYPE_USE) @interface Tag {}
               @NullUnmarked
               interface UnmarkedListSupplier {
                 List<String> get();
@@ -2705,6 +2704,54 @@ public class GenericsTests extends NullAwayTestsBase {
               }
               interface MarkedListConsumer {
                 void accept(List<String> list);
+              }
+              interface Box<T extends @Nullable Object> {}
+              interface StrictBox<T> {}
+              static class Outer<T extends @Nullable Object> {
+                class Inner<U extends @Nullable Object> {}
+              }
+              @NullUnmarked
+              interface Legacy<T extends @Nullable Object> {
+                Box<T> unspecifiedTypeVariable();
+                Box<Box<String>> unspecifiedNestedArgument();
+                Outer<String>.Inner<@NonNull String> unspecifiedEnclosingArgument();
+                Box<String[]> unspecifiedNestedArray();
+                <U extends @Nullable Object> Box<U> unspecifiedMethodTypeVariable();
+                <U extends @Nullable Object> Box<@Nullable U> nullableMethodTypeVariable();
+                Box<Box<@Tag @Nullable T>> nullableNestedArgument();
+                void nonNullArgument(Box<@NonNull T> box);
+                String[] unspecifiedArrayElement();
+                @NonNull String[] nonNullArrayElement();
+                Box<? extends String> unspecifiedWildcardBound();
+                Box<? extends @NonNull String> nonNullWildcardBound();
+                void unspecifiedUnboundedWildcard(Box<?> box);
+                StrictBox<?> unspecifiedUnboundedReturn();
+              }
+              abstract static class LegacyOverride implements Legacy<@Nullable String> {
+                @Override public abstract Box<String> unspecifiedTypeVariable();
+                @Override public abstract Box<Box<@Nullable String>> unspecifiedNestedArgument();
+                @Override public abstract Outer<@Nullable String>.Inner<String> unspecifiedEnclosingArgument();
+                @Override public abstract Box<@Nullable String @Nullable []> unspecifiedNestedArray();
+                @Override public abstract <U> Box<@Nullable U> unspecifiedMethodTypeVariable();
+                @Override
+                // BUG: Diagnostic contains: Method returns Box<U>, but overridden method returns Box<@Nullable U>
+                public abstract <U> Box<U> nullableMethodTypeVariable();
+                @Override
+                // BUG: Diagnostic contains: Method returns Box<Box<String>>, but overridden method returns Box<Box<@Nullable String>>
+                public abstract Box<Box<String>> nullableNestedArgument();
+                @Override
+                // BUG: Diagnostic contains: Parameter has type Box<@Nullable String>, but overridden method has parameter type Box<String>
+                public abstract void nonNullArgument(Box<@Nullable String> box);
+                @Override public abstract @Nullable String[] unspecifiedArrayElement();
+                @Override
+                // BUG: Diagnostic contains: Method returns @Nullable String [], but overridden method returns String []
+                public abstract @Nullable String[] nonNullArrayElement();
+                @Override public abstract Box<? extends @Nullable String> unspecifiedWildcardBound();
+                @Override
+                // BUG: Diagnostic contains: Method returns Box<? extends @Nullable String>, but overridden method returns Box<? extends String>
+                public abstract Box<? extends @Nullable String> nonNullWildcardBound();
+                @Override public abstract void unspecifiedUnboundedWildcard(Box<? extends Object> box);
+                @Override public abstract StrictBox<? extends @Nullable Object> unspecifiedUnboundedReturn();
               }
               static class UnmarkedReturn implements UnmarkedListSupplier {
                 @Override
