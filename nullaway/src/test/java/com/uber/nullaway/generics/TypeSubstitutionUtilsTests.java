@@ -32,10 +32,12 @@ import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
 /**
- * Tests copying mutable javac types and restoring their nullability annotations.
+ * Tests copying mutable javac types, restoring their nullability annotations, and marking
+ * unspecified nullness in unmarked declarations.
  *
- * <p>The tests compile small source files so their checkers can exercise and inspect the types
- * javac creates during compilation.
+ * <p>Each test compiles a small source file with a checker that runs the assertions while javac's
+ * types are available. The name of a field or method in that source selects what the checker
+ * exercises.
  */
 @RunWith(JUnit4.class)
 public class TypeSubstitutionUtilsTests {
@@ -75,7 +77,10 @@ public class TypeSubstitutionUtilsTests {
         .doTest();
   }
 
-  /** Checks reuse of declaration types and precedence of modeled wildcard bounds. */
+  /**
+   * Checks that root positions stay unmarked, marked declarations are reused, and a model that
+   * specifies a wildcard bound's nullness displaces the marker.
+   */
   @BugPattern(summary = "Checks unspecified declaration nullness", severity = SUGGESTION)
   public static final class UnspecifiedDeclarationChecker extends BugChecker
       implements BugChecker.MethodTreeMatcher {
