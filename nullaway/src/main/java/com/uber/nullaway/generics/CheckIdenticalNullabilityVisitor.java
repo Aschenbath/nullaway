@@ -314,9 +314,9 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
    * NullAway's nullability-aware subtype relation in place of plain Java subtyping. A formal {@code
    * ? extends S} contains actual arguments whose upper bound is a subtype of {@code S}. A formal
    * {@code ? super S} contains concrete actuals {@code T} and wildcard actuals {@code ? super T}
-   * when {@code S <: T}. A bare wildcard uses its effective upper bound for the structural
-   * comparison, while an unspecified nullness marker on the wildcard makes that bound's root
-   * nullness unspecified.
+   * when {@code S <: T}. A bare wildcard uses its effective upper bound for structural comparison.
+   * An unspecified nullness marker on either wildcard lets the compared upper bounds differ in
+   * top-level nullness while their nested components are still checked.
    *
    * @param lhsWildcard the formal wildcard type argument on the left
    * @param lhsUpperBound the upper bound of {@code lhsWildcard}
