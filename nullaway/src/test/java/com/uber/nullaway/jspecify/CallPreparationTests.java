@@ -5,10 +5,9 @@ import com.uber.nullaway.generics.JSpecifyJavacConfig;
 import java.util.List;
 import org.junit.Test;
 
-/** Shared call preparation preserves receiver annotations, explicit type arguments, and models. */
 public class CallPreparationTests extends NullAwayTestsBase {
   @Test
-  public void preparationKeepsExistingCallTyping() {
+  public void callTypingPreservesAnnotationsAndModels() {
     makeTestHelperWithArgs(
             JSpecifyJavacConfig.withJSpecifyModeArgs(
                 List.of("-XepOpt:NullAway:OnlyNullMarked=true")))

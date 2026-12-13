@@ -27,13 +27,18 @@ import org.junit.Test;
 
 /** Constructor models must receive the declaration selected by the ordinary checking path. */
 public class ConstructorDeclarationModelTests {
-  @Test
-  public void modelsUseDeclarationRatherThanAnonymousForwarder() {
-    CompilationTestHelper.newInstance(
+  /** Creates an isolated checker that asserts the declaration and model used for each call. */
+  private CompilationTestHelper makeTestHelper() {
+    return CompilationTestHelper.newInstance(
             ScannerSupplier.fromBugCheckerClasses(DeclarationChecker.class), getClass())
         .setArgs(
             JSpecifyJavacConfig.withJSpecifyModeArgs(
-                List.of("-XepOpt:NullAway:OnlyNullMarked=true")))
+                List.of("-XepOpt:NullAway:OnlyNullMarked=true")));
+  }
+
+  @Test
+  public void nonGenericConstructorModelsUseDeclaration() {
+    makeTestHelper()
         .addSourceLines(
             "Test.java",
             """
@@ -43,19 +48,9 @@ public class ConstructorDeclarationModelTests {
             @NullMarked
             class Test {
               static class Modeled { Modeled(List<Object> values) {} }
-              static class ModeledGeneric {
-                <T> ModeledGeneric(T first, List<Object> values) {}
-              }
               static class Plain { Plain(List<Object> values) {} }
-              static <T> T echo(T value) { return value; }
               void ordinary(List<@Nullable Object> values) { new Modeled(values); }
               void anonymous(List<@Nullable Object> values) { new Modeled(values) {}; }
-              void explicitConstructorWitness(List<@Nullable Object> values) {
-                new <String> ModeledGeneric("value", values);
-              }
-              void anonymousExplicitWitness(List<@Nullable Object> values) {
-                new <String> ModeledGeneric("value", values) {};
-              }
               void ordinaryModelStillChecksNestedTypes(List<Object> values) {
                 // BUG: Diagnostic contains: incompatible types
                 new Modeled(values);
@@ -65,7 +60,131 @@ public class ConstructorDeclarationModelTests {
                 new Modeled(values) {};
               }
               void unmodeledConstructorIsUnchanged(List<Object> values) { new Plain(values); }
-              void genericMethodModelIsUnchanged() { Test.<Object>echo("value"); }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void explicitGenericConstructorModelsUseDeclaration() {
+    makeTestHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.List;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            @NullMarked
+            class Test {
+              static class ModeledGeneric {
+                <T> ModeledGeneric(T first, List<Object> values) {}
+              }
+              static class Plain {
+                <T> Plain(T first, List<Object> values) {}
+              }
+              void ordinaryExplicitWitness(List<@Nullable Object> values) {
+                new <String> ModeledGeneric("value", values);
+              }
+              void anonymousExplicitWitness(List<@Nullable Object> values) {
+                new <String> ModeledGeneric("value", values) {};
+              }
+              void ordinaryModelStillChecksNestedTypes(List<Object> values) {
+                // BUG: Diagnostic contains: incompatible types
+                new <String> ModeledGeneric("value", values);
+              }
+              void anonymousModelStillChecksNestedTypes(List<Object> values) {
+                // BUG: Diagnostic contains: incompatible types
+                new <String> ModeledGeneric("value", values) {};
+              }
+              void ordinaryUnmodeledConstructor(List<Object> values) {
+                new <String> Plain("value", values);
+              }
+              void anonymousUnmodeledConstructor(List<Object> values) {
+                new <String> Plain("value", values) {};
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void genericMethodModelsUseOwnSymbolAndInvocation() {
+    makeTestHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import org.jspecify.annotations.NullMarked;
+            @NullMarked
+            class Test {
+              static <T> T echo(T value) { return value; }
+              void explicitTypeArguments() { Test.<Object>echo("value"); }
+              void inferredTypeArguments() { echo("value"); }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void genericMethodModelsThroughRawSubclass() {
+    makeTestHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import org.jspecify.annotations.NullMarked;
+            @NullMarked
+            @SuppressWarnings("rawtypes")
+            class Test {
+              static class Box<T> {
+                <U> U echo(U value) { return value; }
+              }
+              static class RawSubclass extends Box {
+                void implicitReceiver() { echo("value"); }
+              }
+              void qualifiedReceiver(RawSubclass receiver) { receiver.echo("value"); }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void genericConstructorParameterModelsUseDeclaration() {
+    makeTestHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import org.jspecify.annotations.NullMarked;
+            @NullMarked
+            class Test {
+              static class ModeledScalar {
+                <T> ModeledScalar(T modeled, Object unchanged) {}
+              }
+              static class PlainScalar {
+                <T> PlainScalar(T first, Object second) {}
+              }
+              void ordinaryInferredTypeArguments() {
+                new ModeledScalar("value", "control");
+              }
+              void anonymousInferredTypeArguments() {
+                new ModeledScalar("value", "control") {};
+              }
+              void ordinaryExplicitTypeArguments() {
+                new <String> ModeledScalar("value", "control");
+              }
+              void anonymousExplicitTypeArguments() {
+                new <String> ModeledScalar("value", "control") {};
+              }
+              void ordinaryUnmodeledInferredTypeArguments() {
+                new PlainScalar("value", "control");
+              }
+              void anonymousUnmodeledInferredTypeArguments() {
+                new PlainScalar("value", "control") {};
+              }
+              void ordinaryUnmodeledExplicitTypeArguments() {
+                new <String> PlainScalar("value", "control");
+              }
+              void anonymousUnmodeledExplicitTypeArguments() {
+                new <String> PlainScalar("value", "control") {};
+              }
             }
             """)
         .doTest();
@@ -82,14 +201,14 @@ public class ConstructorDeclarationModelTests {
       severity = SUGGESTION)
   public static final class DeclarationChecker extends BugChecker
       implements BugChecker.NewClassTreeMatcher, BugChecker.MethodInvocationTreeMatcher {
-    /** Checks both the selected symbol and the application of its nested-parameter model. */
+    /** Checks declaration identity and the application of nested or scalar parameter models. */
     @Override
     public Description matchNewClass(NewClassTree tree, VisitorState state) {
       Type ownerType = ASTHelpers.getType(tree.getIdentifier());
       if (ownerType == null
           || !(ownerType.tsym instanceof Symbol.ClassSymbol owner)
           || !(owner.getSimpleName().toString().startsWith("Modeled")
-              || owner.getSimpleName().contentEquals("Plain"))) {
+              || owner.getSimpleName().toString().startsWith("Plain"))) {
         return NO_MATCH;
       }
       Symbol.MethodSymbol declaration = null;
@@ -106,14 +225,24 @@ public class ConstructorDeclarationModelTests {
         assertThat(ASTHelpers.getSymbol(tree)).isSameInstanceAs(declaration);
       }
       NullAway analysis = new NullAway(state.errorProneOptions().getFlags());
-      RecordingHandler handler = new RecordingHandler(declaration);
+      RecordingHandler handler = new RecordingHandler(declaration, null);
       GenericsChecks checks = new GenericsChecks(analysis, analysis.getConfig(), handler);
-      checks.compareGenericTypeParameterNullabilityForCall(declaration, tree, state);
+      if (owner.getSimpleName().toString().endsWith("Scalar")) {
+        assertThat(checks.getGenericParameterNullnessAtInvocation(0, declaration, tree, state))
+            .isEqualTo(
+                owner.getSimpleName().contentEquals("ModeledScalar")
+                    ? Nullness.NULLABLE
+                    : Nullness.NONNULL);
+        assertThat(checks.getGenericParameterNullnessAtInvocation(1, declaration, tree, state))
+            .isEqualTo(Nullness.NONNULL);
+      } else {
+        checks.compareGenericTypeParameterNullabilityForCall(declaration, tree, state);
+      }
       assertThat(handler.calls).isGreaterThan(0);
       return NO_MATCH;
     }
 
-    /** Keeps generic-method substitution and nullable-return modeling on their original path. */
+    /** Generic method models use the method's own symbol and invocation. */
     @Override
     public Description matchMethodInvocation(MethodInvocationTree tree, VisitorState state) {
       Symbol.MethodSymbol method = ASTHelpers.getSymbol(tree);
@@ -121,8 +250,10 @@ public class ConstructorDeclarationModelTests {
         return NO_MATCH;
       }
       NullAway analysis = new NullAway(state.errorProneOptions().getFlags());
-      RecordingHandler handler = new RecordingHandler(method);
+      RecordingHandler handler = new RecordingHandler(method, tree);
       GenericsChecks checks = new GenericsChecks(analysis, analysis.getConfig(), handler);
+      assertThat(checks.getGenericParameterNullnessAtInvocation(0, method, tree, state))
+          .isEqualTo(Nullness.NONNULL);
       assertThat(
               checks.getGenericReturnNullnessAtInvocation(
                   method, tree, state.getPath(), state, false))
@@ -135,10 +266,13 @@ public class ConstructorDeclarationModelTests {
   /** Fails on a forwarding symbol even when its erased parameter types happen to match. */
   private static final class RecordingHandler implements Handler {
     private final Symbol.MethodSymbol expected;
+    private final @Nullable MethodInvocationTree expectedInvocation;
     private int calls;
 
-    RecordingHandler(Symbol.MethodSymbol expected) {
+    RecordingHandler(
+        Symbol.MethodSymbol expected, @Nullable MethodInvocationTree expectedInvocation) {
       this.expected = expected;
+      this.expectedInvocation = expectedInvocation;
     }
 
     /** Records identity before returning a declaration-keyed model used by actual checking. */
@@ -150,6 +284,7 @@ public class ConstructorDeclarationModelTests {
         @Nullable MethodInvocationTree invocation) {
       calls++;
       assertThat(method).isSameInstanceAs(expected);
+      assertThat(invocation).isSameInstanceAs(expectedInvocation);
       if (!method.isConstructor()) {
         assertThat(invocation).isNotNull();
         return new Type.MethodType(
@@ -162,6 +297,15 @@ public class ConstructorDeclarationModelTests {
       assertThat(invocation).isNull();
       if (!method.owner.getSimpleName().toString().startsWith("Modeled")) {
         return type;
+      }
+      if (method.owner.getSimpleName().contentEquals("ModeledScalar")) {
+        return new Type.MethodType(
+            type.argtypes.tail.prepend(
+                TypeSubstitutionUtils.typeWithAnnot(
+                    type.argtypes.head, GenericsChecks.getSyntheticNullableAnnotType(state))),
+            type.restype,
+            type.thrown,
+            type.tsym);
       }
       ListBuffer<Type> parameters = new ListBuffer<>();
       for (Type parameter : type.argtypes) {
