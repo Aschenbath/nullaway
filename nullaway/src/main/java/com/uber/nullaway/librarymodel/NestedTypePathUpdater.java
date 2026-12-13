@@ -161,8 +161,8 @@ public final class NestedTypePathUpdater extends Types.MapVisitor<Integer> {
 
   /**
    * Copies the wildcard with the updated upper bound. The model specifies the bound's own nullness
-   * when its path ends at {@code boundPathIndex}. A model inside the bound preserves the use-site
-   * default.
+   * when its path ends at {@code boundPathIndex}. A model inside the bound keeps the unspecified
+   * nullness marker on the wildcard.
    */
   private Type.WildcardType replaceImplicitUpperBound(
       Type.WildcardType wildcard, Type.TypeVar formal, Type upperBound, int boundPathIndex) {

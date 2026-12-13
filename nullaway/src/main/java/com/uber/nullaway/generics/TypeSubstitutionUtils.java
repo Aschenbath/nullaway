@@ -227,8 +227,8 @@ public class TypeSubstitutionUtils {
   }
 
   /**
-   * Replaces an implicit upper bound whose top-level nullness is specified by a library model. The
-   * model supersedes any use-site default on the bare wildcard.
+   * Replaces an implicit upper bound whose top-level nullness is specified by a library model and
+   * removes the unspecified nullness marker from the bare wildcard.
    */
   public static Type.WildcardType replaceImplicitWildcardUpperBoundFromModel(
       Type.WildcardType wildcard, Type.TypeVar typeVariable, Type upperBound) {
@@ -236,7 +236,7 @@ public class TypeSubstitutionUtils {
         removeUnspecifiedWildcardBound(wildcard), typeVariable, upperBound);
   }
 
-  /** Removes the use-site default for the implicit upper bound from the wildcard's metadata. */
+  /** Removes the unspecified nullness marker from the wildcard's annotations. */
   private static Type.WildcardType removeUnspecifiedWildcardBound(Type.WildcardType wildcard) {
     boolean unspecified = UnspecifiedNullness.isUnspecified(wildcard);
     if (!unspecified) { // mutant: equivalent RemoveConditionalMutator_EQUAL_ELSE -- Redundant copy.
