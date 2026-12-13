@@ -2880,6 +2880,7 @@ public class GenericsTests extends NullAwayTestsBase {
             @NullMarked
             class Test {
               interface Box<T extends @Nullable Object> {}
+              interface Tag {}
               @NullUnmarked interface UnmarkedChild extends Box<String> {}
               @NullUnmarked interface ExplicitChild extends Box<@NonNull String> {}
               interface MarkedChild extends Box<String> {}
@@ -2893,6 +2894,10 @@ public class GenericsTests extends NullAwayTestsBase {
               }
               interface Marked {
                 Box<@Nullable String> fromUnmarkedClauseWithMarkedMethod();
+                <T extends Box<String>> Box<@Nullable String> fromMarkedBound();
+                <T extends Box<String> & Tag> Box<@Nullable String> fromMarkedIntersection();
+                <T extends Box<@Nullable String> & Tag> Box<String> fromExplicitIntersection();
+                <T extends UnmarkedChild & Tag> Box<@Nullable String> throughUnmarkedClause();
               }
 
               abstract static class Impl implements Legacy, Marked {
@@ -2903,6 +2908,13 @@ public class GenericsTests extends NullAwayTestsBase {
                 @Override public abstract ExplicitChild fromExplicitClause();
                 // BUG: Diagnostic contains: mismatched type parameter nullability
                 @Override public abstract MarkedChild fromMarkedClause();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract <T extends Box<String>> T fromMarkedBound();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract <T extends Box<String> & Tag> T fromMarkedIntersection();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract <T extends Box<@Nullable String> & Tag> T fromExplicitIntersection();
+                @Override public abstract <T extends UnmarkedChild & Tag> T throughUnmarkedClause();
               }
             }
             """)

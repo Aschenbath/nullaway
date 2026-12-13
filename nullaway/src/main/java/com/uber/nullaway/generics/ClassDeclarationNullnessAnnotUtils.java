@@ -51,9 +51,10 @@ public class ClassDeclarationNullnessAnnotUtils {
    *     arguments
    * @param config the NullAway configuration used to interpret nullness annotations during
    *     substitution
-   * @param prepareSupertype a function that receives the class or interface declaring each clause
-   *     and the declared supertype. It returns a possibly modified supertype to substitute into.
-   *     Pass {@code null} to use the declared supertype directly.
+   * @param prepareSupertype a function that receives the class or interface declaring each {@code
+   *     extends} or {@code implements} clause and the declared supertype. It returns a possibly
+   *     modified supertype to substitute into. Pass {@code null} to use the declared supertype
+   *     directly.
    * @return the annotated supertype, or {@code null} if no inheritance path exists or a raw type
    *     prevents annotation-preserving substitution
    */
@@ -78,7 +79,8 @@ public class ClassDeclarationNullnessAnnotUtils {
         return null;
       }
       Type declaredSupertype = (Type) path.get(i);
-      if (prepareSupertype != null) {
+      // javac represents intersection bounds as supertypes of a synthetic class.
+      if (prepareSupertype != null && !currentClassType.isIntersection()) {
         declaredSupertype =
             prepareSupertype.apply((Symbol.ClassSymbol) currentClassType.tsym, declaredSupertype);
       }

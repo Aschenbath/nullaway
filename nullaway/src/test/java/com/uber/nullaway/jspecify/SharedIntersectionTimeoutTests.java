@@ -22,7 +22,7 @@ public class SharedIntersectionTimeoutTests extends NullAwayTestsBase {
   }
 
   @Test(timeout = 30_000)
-  public void assignmentWithBackEdgeInIntersectionBounds() {
+  public void assignmentAndOverrideWithBackEdgeInIntersectionBounds() {
     makeTestHelperWithArgs(
             JSpecifyJavacConfig.withJSpecifyModeArgs(
                 Collections.singletonList("-XepOpt:NullAway:OnlyNullMarked=true")))
@@ -47,6 +47,14 @@ public class SharedIntersectionTimeoutTests extends NullAwayTestsBase {
               void trigger(Test receiver) {
                 A5<?> value = receiver.get();
               }
+            }
+            @org.jspecify.annotations.NullMarked
+            interface Parent {
+              A5<?> get();
+            }
+            @org.jspecify.annotations.NullMarked
+            abstract class CovariantOverride implements Parent {
+              @Override public abstract A5<?> get();
             }
             """)
         .doTest();
