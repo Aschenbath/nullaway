@@ -2809,6 +2809,64 @@ public class GenericsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void nestedOverrideNullnessUsesScopeOfSupertypeArguments() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+            @NullMarked
+            class Test {
+              interface Box<T extends @Nullable Object> {}
+              @NullUnmarked
+              interface Legacy<T extends @Nullable Object> {
+                T get();
+                void put(T value);
+                Box<? extends T> view();
+              }
+              interface Marked<T extends @Nullable Object> { T get(); }
+
+              @NullUnmarked interface UnmarkedMid extends Legacy<Box<String>> {}
+              @NullUnmarked interface UnmarkedToMarked extends Marked<Box<String>> {}
+              interface Forward<T extends @Nullable Object> extends Marked<T> {}
+              @NullUnmarked interface UnmarkedToForward extends Forward<Box<String>> {}
+              @NullUnmarked interface UnmarkedGeneric<T extends @Nullable Object>
+                  extends Marked<Box<T>> {}
+              interface MarkedMid extends Legacy<Box<String>> {}
+              @NullUnmarked interface ExplicitMid extends Legacy<Box<@NonNull String>> {}
+
+              abstract static class FromUnmarked implements UnmarkedMid {
+                @Override public abstract Box<@Nullable String> get();
+                @Override public abstract void put(Box<@Nullable String> value);
+                @Override public abstract Box<? extends Box<@Nullable String>> view();
+              }
+              abstract static class FromMarkedMethod implements UnmarkedToMarked {
+                @Override public abstract Box<@Nullable String> get();
+              }
+              abstract static class ThroughMarkedForwarder implements UnmarkedToForward {
+                @Override public abstract Box<@Nullable String> get();
+              }
+              abstract static class ThroughUnmarkedGeneric implements UnmarkedGeneric<@NonNull String> {
+                @Override public abstract Box<@Nullable String> get();
+              }
+              abstract static class FromMarkedClause implements MarkedMid {
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> get();
+              }
+              abstract static class FromExplicitArgument implements ExplicitMid {
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> get();
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void passAnnotatedLambdaOrMethodRefToUnannotatedCode() {
     makeHelper()
         .addSourceLines(

@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 import javax.lang.model.element.Element;
 import javax.lang.model.type.DeclaredType;
 import org.jspecify.annotations.Nullable;
@@ -97,14 +98,21 @@ public class TypeSubstitutionUtils {
    * @return the type of {@code sym} as a member of {@code t}
    */
   public static Type memberType(Types types, Type t, Symbol sym, Config config) {
-    return memberType(types, t, sym, sym.type, config);
+    return memberType(types, t, sym, sym.type, config, null);
   }
 
   /**
    * Computes the member type using {@code declarationType} as the source of annotations on the
-   * member's declaration.
+   * member's declaration. When provided, {@code prepareSupertype} supplies the declared type for
+   * each inheritance edge before that edge's type arguments are substituted.
    */
-  static Type memberType(Types types, Type t, Symbol sym, Type declarationType, Config config) {
+  static Type memberType(
+      Types types,
+      Type t,
+      Symbol sym,
+      Type declarationType,
+      Config config,
+      @Nullable BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype) {
     // javac's memberType needs a class type: a type variable or capture is replaced by its upper
     // bound, captured as javac does for a member access, so a wildcard in the bound such as
     // B extends Box<? extends T> gives the member the capture of that wildcard
@@ -118,7 +126,8 @@ public class TypeSubstitutionUtils {
       // annotatedOwner is the type of the class containing sym (a supertype of t), capturing any
       // annotations in extends and implements clauses on the inheritance path from subtype t, or
       // from its upper bound if t is a type variable
-      Type annotatedOwner = getAnnotatedSupertype(classType, owner, types, config);
+      Type annotatedOwner =
+          getAnnotatedSupertype(classType, owner, types, config, prepareSupertype);
       if (annotatedOwner instanceof Type.ClassType annotatedOwnerClassType
           && !annotatedOwnerClassType.isRaw()) {
         Type asMemberOfAnnotatedOwner = types.memberType(annotatedOwnerClassType, sym);

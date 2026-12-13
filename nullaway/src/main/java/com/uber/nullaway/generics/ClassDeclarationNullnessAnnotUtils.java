@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiFunction;
 import javax.lang.model.type.DeclaredType;
 import org.jspecify.annotations.Nullable;
 
@@ -36,6 +37,16 @@ public class ClassDeclarationNullnessAnnotUtils {
    */
   public static @Nullable Type getAnnotatedSupertype(
       DeclaredType subtype, Symbol.ClassSymbol supertypeSymbol, Types types, Config config) {
+    return getAnnotatedSupertype(subtype, supertypeSymbol, types, config, null);
+  }
+
+  /** Views a subtype as its supertype, optionally preparing each clause in its declaring scope. */
+  static @Nullable Type getAnnotatedSupertype(
+      DeclaredType subtype,
+      Symbol.ClassSymbol supertypeSymbol,
+      Types types,
+      Config config,
+      @Nullable BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype) {
     Type currentType = (Type) subtype;
     if (currentType.tsym.equals(supertypeSymbol)) {
       return currentType;
@@ -50,10 +61,15 @@ public class ClassDeclarationNullnessAnnotUtils {
       if (currentClassType.isRaw()) {
         return null;
       }
+      Type declaredSupertype = (Type) path.get(i);
+      if (prepareSupertype != null) {
+        declaredSupertype =
+            prepareSupertype.apply((Symbol.ClassSymbol) currentClassType.tsym, declaredSupertype);
+      }
       currentType =
           TypeSubstitutionUtils.subst(
               types,
-              (Type) path.get(i),
+              declaredSupertype,
               currentFormalType.allparams(),
               currentClassType.allparams(),
               config);

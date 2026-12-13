@@ -16,6 +16,7 @@ import com.google.errorprone.bugpatterns.BugChecker;
 import com.google.errorprone.matchers.Description;
 import com.google.errorprone.suppliers.Supplier;
 import com.google.errorprone.util.ASTHelpers;
+import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.VariableTree;
 import com.sun.tools.javac.code.BoundKind;
@@ -36,8 +37,7 @@ import org.junit.runners.JUnit4;
  * unspecified nullness in unmarked declarations.
  *
  * <p>Each test compiles a small source file with a checker that runs the assertions while javac's
- * types are available. The name of a field or method in that source selects what the checker
- * exercises.
+ * types are available. The names in that source select what the checker exercises.
  */
 @RunWith(JUnit4.class)
 public class TypeSubstitutionUtilsTests {
@@ -55,6 +55,19 @@ public class TypeSubstitutionUtilsTests {
               String[] rootArray();
               <T> T rootGeneric();
             }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void repeatedUseOfUnmarkedSupertypeReusesMarkedClause() {
+    CompilationTestHelper.newInstance(UnspecifiedDeclarationChecker.class, getClass())
+        .addSourceLines(
+            "Clauses.java",
+            """
+            interface First<T> {}
+            interface Second<T> {}
+            interface Clauses extends First<String>, Second<Integer> {}
             """)
         .doTest();
   }
@@ -83,10 +96,27 @@ public class TypeSubstitutionUtilsTests {
    */
   @BugPattern(summary = "Checks unspecified declaration nullness", severity = SUGGESTION)
   public static final class UnspecifiedDeclarationChecker extends BugChecker
-      implements BugChecker.MethodTreeMatcher {
+      implements BugChecker.MethodTreeMatcher, BugChecker.ClassTreeMatcher {
     private final Config config =
         new NullAway(ErrorProneFlags.fromMap(Map.of("NullAway:OnlyNullMarked", "true")))
             .getConfig();
+
+    @Override
+    public Description matchClass(ClassTree tree, VisitorState state) {
+      if (tree.getSimpleName().contentEquals("Clauses")) {
+        Symbol.ClassSymbol declaringClass = ASTHelpers.getSymbol(tree);
+        for (Type clause : declaringClass.getInterfaces()) {
+          Type marked = UnspecifiedNullness.markSupertype(declaringClass, clause, state, config);
+          Type copy =
+              new Type.ClassType(clause.getEnclosingType(), clause.getTypeArguments(), clause.tsym);
+          assertThat(marked.tsym).isSameInstanceAs(clause.tsym);
+          assertThat(UnspecifiedNullness.isUnspecified(marked.getTypeArguments().head)).isTrue();
+          assertThat(UnspecifiedNullness.markSupertype(declaringClass, copy, state, config))
+              .isSameInstanceAs(marked);
+        }
+      }
+      return NO_MATCH;
+    }
 
     @Override
     public Description matchMethod(MethodTree tree, VisitorState state) {

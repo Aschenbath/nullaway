@@ -12,11 +12,12 @@ import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.util.List;
 import com.sun.tools.javac.util.Names;
 import com.uber.nullaway.Config;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 
 /**
- * Marks type uses whose nullness is unspecified in unmarked method signatures with a synthetic type
+ * Marks type uses whose nullness is unspecified in unmarked declarations with a synthetic type
  * annotation. The nested nullness comparisons accept either nullness at a marked component and
  * still compare its nested components.
  */
@@ -38,6 +39,12 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
   private static final Supplier<Map<Type, Type>> MARKED_METHOD_TYPES =
       VisitorState.memoize(state -> new IdentityHashMap<>());
 
+  private static final Supplier<Map<SupertypeClause, Type>> MARKED_SUPERTYPES =
+      VisitorState.memoize(state -> new HashMap<>());
+
+  /** Identifies a direct supertype clause independently of javac's type instances. */
+  private record SupertypeClause(Symbol.ClassSymbol declaringClass, Symbol.TypeSymbol supertype) {}
+
   private final Config config;
   private final Attribute.TypeCompound marker;
 
@@ -58,6 +65,23 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
         .computeIfAbsent(
             declarationType,
             type -> new UnspecifiedNullness(config, MARKER.get(state)).visit(type, false));
+  }
+
+  /**
+   * Marks unspecified components of a direct supertype from an unmarked declaration. Reuses the
+   * same marked type for the clause throughout the compilation.
+   */
+  static Type markSupertype(
+      Symbol.ClassSymbol declaringClass,
+      Type declaredSupertype,
+      VisitorState state,
+      Config config) {
+    return MARKED_SUPERTYPES
+        .get(state)
+        .computeIfAbsent(
+            new SupertypeClause(declaringClass, declaredSupertype.tsym),
+            unused ->
+                new UnspecifiedNullness(config, MARKER.get(state)).visit(declaredSupertype, false));
   }
 
   /** Returns whether the annotation represents unspecified nullness. */

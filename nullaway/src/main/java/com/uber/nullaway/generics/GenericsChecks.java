@@ -3290,8 +3290,8 @@ public final class GenericsChecks {
   /**
    * Returns the overridden method type in the overriding class context with library models applied.
    *
-   * <p>For an unmarked method, marks unspecified nested declaration types before substituting the
-   * receiver's type arguments. Library models can then supply nullness at the modeled positions.
+   * <p>Marks unspecified nested types in unmarked method signatures and unmarked supertype clauses
+   * before substitution. Library models can then supply nullness at the modeled positions.
    *
    * <p>The {@link Type.ForAll} wrapper must be retained for subsequent checks of method type
    * variable bounds, while handlers operate on its underlying {@link Type.MethodType}.
@@ -3307,9 +3307,9 @@ public final class GenericsChecks {
       Symbol.MethodSymbol overriddenMethod,
       VisitorState state) {
     Type typeForSymbol = getTypeForSymbol(overridingMethod.owner, state);
+    CodeAnnotationInfo annotationInfo = CodeAnnotationInfo.instance(state.context);
     Type declarationType =
-        CodeAnnotationInfo.instance(state.context)
-                .isSymbolUnannotated(overriddenMethod, config, handler)
+        annotationInfo.isSymbolUnannotated(overriddenMethod, config, handler)
             ? UnspecifiedNullness.markMethodType(overriddenMethod.type, state, config)
             : overriddenMethod.type;
     Type substitutedMethodType =
@@ -3318,7 +3318,12 @@ public final class GenericsChecks {
             typeForSymbol != null ? typeForSymbol : overridingMethod.owner.type,
             overriddenMethod,
             declarationType,
-            config);
+            config,
+            (declaringClass, declaredSupertype) ->
+                annotationInfo.isClassNullAnnotated(declaringClass, config, handler)
+                    ? declaredSupertype
+                    : UnspecifiedNullness.markSupertype(
+                        declaringClass, declaredSupertype, state, config));
     Type.MethodType methodType = substitutedMethodType.asMethodType();
     Type.MethodType modeledMethodType =
         handler.onOverrideMethodType(overriddenMethod, methodType, state, null);
