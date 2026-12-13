@@ -40,7 +40,23 @@ public class ClassDeclarationNullnessAnnotUtils {
     return getAnnotatedSupertype(subtype, supertypeSymbol, types, config, null);
   }
 
-  /** Views a subtype as its supertype, optionally preparing each clause in its declaring scope. */
+  /**
+   * Returns the subtype as the requested supertype, preserving explicit nullness annotations in
+   * {@code extends} and {@code implements} clauses.
+   *
+   * @param subtype the starting type whose type arguments are substituted along the inheritance
+   *     path
+   * @param supertypeSymbol the class or interface symbol that identifies the end of the path
+   * @param types the javac type utilities for finding direct supertypes and substituting type
+   *     arguments
+   * @param config the NullAway configuration used to interpret nullness annotations during
+   *     substitution
+   * @param prepareSupertype a function that receives the class or interface declaring each clause
+   *     and the declared supertype. It returns a possibly modified supertype to substitute into.
+   *     Pass {@code null} to use the declared supertype directly.
+   * @return the annotated supertype, or {@code null} if no inheritance path exists or a raw type
+   *     prevents annotation-preserving substitution
+   */
   static @Nullable Type getAnnotatedSupertype(
       DeclaredType subtype,
       Symbol.ClassSymbol supertypeSymbol,

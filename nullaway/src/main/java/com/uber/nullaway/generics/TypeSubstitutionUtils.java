@@ -102,9 +102,21 @@ public class TypeSubstitutionUtils {
   }
 
   /**
-   * Computes the member type using {@code declarationType} as the source of annotations on the
-   * member's declaration. When provided, {@code prepareSupertype} supplies the declared type for
-   * each inheritance edge before that edge's type arguments are substituted.
+   * Returns the type of {@code sym} as a member of {@code t}.
+   *
+   * @param types the javac type utilities used to compute the member type and resolve supertypes
+   * @param t the type in which to view the member. For a type variable or capture, the member is
+   *     viewed in the capture of its upper bound.
+   * @param sym the member symbol, which identifies the class or interface that declares it
+   * @param declarationType the member's type in its declaring class or interface, with the nullness
+   *     annotations to carry through substitution
+   * @param config the NullAway configuration used to interpret nullness annotations during
+   *     substitution
+   * @param prepareSupertype a function applied to each supertype clause on the inheritance path. It
+   *     receives the declaring class or interface and the declared supertype, then returns the type
+   *     to substitute into. Pass {@code null} to use each declared supertype directly.
+   * @return the substituted member type with nullness annotations from {@code declarationType} and
+   *     the type arguments used to resolve the member
    */
   static Type memberType(
       Types types,
