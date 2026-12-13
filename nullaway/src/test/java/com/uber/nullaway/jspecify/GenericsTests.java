@@ -2684,6 +2684,7 @@ public class GenericsTests extends NullAwayTestsBase {
             import java.lang.annotation.ElementType;
             import java.lang.annotation.Target;
             import java.util.List;
+            import java.util.Map;
             import org.jspecify.annotations.NullMarked;
             import org.jspecify.annotations.NullUnmarked;
             import org.jspecify.annotations.NonNull;
@@ -2700,10 +2701,10 @@ public class GenericsTests extends NullAwayTestsBase {
                 void accept(List<String> list);
               }
               interface MarkedListSupplier {
-                List<String> get();
+                List<@NonNull String> get();
               }
               interface MarkedListConsumer {
-                void accept(List<String> list);
+                void accept(List<@NonNull String> list);
               }
               interface Box<T extends @Nullable Object> {}
               interface StrictBox<T> {}
@@ -2720,6 +2721,7 @@ public class GenericsTests extends NullAwayTestsBase {
                 <U extends @Nullable Object> Box<@Nullable U> nullableMethodTypeVariable();
                 Box<Box<@Tag @Nullable T>> nullableNestedArgument();
                 void nonNullArgument(Box<@NonNull T> box);
+                Map<String, @NonNull String> nonNullSecondArgument();
                 String[] unspecifiedArrayElement();
                 @NonNull String[] nonNullArrayElement();
                 Box<? extends String> unspecifiedWildcardBound();
@@ -2740,15 +2742,18 @@ public class GenericsTests extends NullAwayTestsBase {
                 // BUG: Diagnostic contains: Method returns Box<Box<String>>, but overridden method returns Box<Box<@Nullable String>>
                 public abstract Box<Box<String>> nullableNestedArgument();
                 @Override
-                // BUG: Diagnostic contains: Parameter has type Box<@Nullable String>, but overridden method has parameter type Box<String>
+                // BUG: Diagnostic contains: Parameter has type Box<@Nullable String>, but overridden method has parameter type Box<@NonNull String>
                 public abstract void nonNullArgument(Box<@Nullable String> box);
+                @Override
+                // BUG: Diagnostic contains: Method returns Map<@Nullable String, @Nullable String>, but overridden method returns Map<String, @NonNull String>
+                public abstract Map<@Nullable String, @Nullable String> nonNullSecondArgument();
                 @Override public abstract @Nullable String[] unspecifiedArrayElement();
                 @Override
-                // BUG: Diagnostic contains: Method returns @Nullable String [], but overridden method returns String []
+                // BUG: Diagnostic contains: Method returns @Nullable String [], but overridden method returns @NonNull String []
                 public abstract @Nullable String[] nonNullArrayElement();
                 @Override public abstract Box<? extends @Nullable String> unspecifiedWildcardBound();
                 @Override
-                // BUG: Diagnostic contains: Method returns Box<? extends @Nullable String>, but overridden method returns Box<? extends String>
+                // BUG: Diagnostic contains: Method returns Box<? extends @Nullable String>, but overridden method returns Box<? extends @NonNull String>
                 public abstract Box<? extends @Nullable String> nonNullWildcardBound();
                 @Override public abstract void unspecifiedUnboundedWildcard(Box<? extends Object> box);
                 @Override public abstract StrictBox<? extends @Nullable Object> unspecifiedUnboundedReturn();

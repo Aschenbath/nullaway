@@ -715,10 +715,12 @@ public final class GenericsChecks {
             errorMessage, analysis.buildDescription(memberReferenceTree), state, null));
   }
 
+  /** Reports a mismatch in the nested nullness of an override's return type. */
   private void reportInvalidOverridingMethodReturnTypeError(
       Tree methodTree,
       Type overriddenMethodReturnType,
       Type overridingMethodReturnType,
+      boolean overriddenMethodUnannotated,
       VisitorState state) {
     ErrorBuilder errorBuilder = analysis.getErrorBuilder();
     ErrorMessage errorMessage =
@@ -727,15 +729,21 @@ public final class GenericsChecks {
             "Method returns "
                 + prettyTypeForError(overridingMethodReturnType, state)
                 + ", but overridden method returns "
-                + prettyTypeForError(overriddenMethodReturnType, state)
+                + prettyTypeForError(
+                    overriddenMethodReturnType, state, overriddenMethodUnannotated ? config : null)
                 + ", which has mismatched type parameter nullability");
     state.reportMatch(
         errorBuilder.createErrorDescription(
             errorMessage, analysis.buildDescription(methodTree), state, null));
   }
 
+  /** Reports a mismatch in the nested nullness of an override's parameter type. */
   private void reportInvalidOverridingMethodParamTypeError(
-      Tree formalParameterTree, Type typeParameterType, Type methodParamType, VisitorState state) {
+      Tree formalParameterTree,
+      Type typeParameterType,
+      Type methodParamType,
+      boolean overriddenMethodUnannotated,
+      VisitorState state) {
     ErrorBuilder errorBuilder = analysis.getErrorBuilder();
     ErrorMessage errorMessage =
         new ErrorMessage(
@@ -743,7 +751,8 @@ public final class GenericsChecks {
             "Parameter has type "
                 + prettyTypeForError(methodParamType, state)
                 + ", but overridden method has parameter type "
-                + prettyTypeForError(typeParameterType, state)
+                + prettyTypeForError(
+                    typeParameterType, state, overriddenMethodUnannotated ? config : null)
                 + ", which has mismatched type parameter nullability");
     state.reportMatch(
         errorBuilder.createErrorDescription(
@@ -3216,10 +3225,14 @@ public final class GenericsChecks {
       Symbol.MethodSymbol overriddenMethod,
       Type overriddenMethodType,
       VisitorState state) {
-    checkTypeParameterNullnessForOverridingMethodReturnType(tree, overriddenMethodType, state);
-    checkTypeParameterNullnessForOverridingMethodParameterType(tree, overriddenMethodType, state);
-    if (!CodeAnnotationInfo.instance(state.context)
-        .isSymbolUnannotated(overriddenMethod, config, handler)) {
+    boolean overriddenMethodUnannotated =
+        CodeAnnotationInfo.instance(state.context)
+            .isSymbolUnannotated(overriddenMethod, config, handler);
+    checkTypeParameterNullnessForOverridingMethodReturnType(
+        tree, overriddenMethodType, overriddenMethodUnannotated, state);
+    checkTypeParameterNullnessForOverridingMethodParameterType(
+        tree, overriddenMethodType, overriddenMethodUnannotated, state);
+    if (!overriddenMethodUnannotated) {
       checkMethodTypeVariableUpperBoundNullnessForOverriding(
           tree, overridingMethod, overriddenMethod, overriddenMethodType, state);
     }
@@ -3265,7 +3278,11 @@ public final class GenericsChecks {
       if (parameterType != null
           && !subtypeParameterNullability(parameterType, fiParameterType, state)) {
         reportInvalidOverridingMethodParamTypeError(
-            parameter, fiParameterType, parameterType, state);
+            parameter,
+            fiParameterType,
+            parameterType,
+            /* overriddenMethodUnannotated= */ false,
+            state);
       }
     }
   }
@@ -4591,10 +4608,15 @@ public final class GenericsChecks {
    *
    * @param tree tree for overriding method
    * @param overriddenMethodType type of the overridden method
+   * @param overriddenMethodUnannotated whether the diagnostic should show explicit non-null
+   *     annotations on the overridden type
    * @param state the visitor state
    */
   private void checkTypeParameterNullnessForOverridingMethodParameterType(
-      MethodTree tree, Type overriddenMethodType, VisitorState state) {
+      MethodTree tree,
+      Type overriddenMethodType,
+      boolean overriddenMethodUnannotated,
+      VisitorState state) {
     List<? extends VariableTree> methodParameters = tree.getParameters();
     List<Type> overriddenMethodParameterTypes = overriddenMethodType.getParameterTypes();
     for (int i = 0; i < methodParameters.size(); i++) {
@@ -4608,6 +4630,7 @@ public final class GenericsChecks {
               methodParameters.get(i),
               overriddenMethodParameterType,
               overridingMethodParameterType,
+              overriddenMethodUnannotated,
               state);
         }
       }
@@ -4621,10 +4644,15 @@ public final class GenericsChecks {
    *
    * @param tree tree for overriding method
    * @param overriddenMethodType type of the overridden method
+   * @param overriddenMethodUnannotated whether the diagnostic should show explicit non-null
+   *     annotations on the overridden type
    * @param state the visitor state
    */
   private void checkTypeParameterNullnessForOverridingMethodReturnType(
-      MethodTree tree, Type overriddenMethodType, VisitorState state) {
+      MethodTree tree,
+      Type overriddenMethodType,
+      boolean overriddenMethodUnannotated,
+      VisitorState state) {
     Type overriddenMethodReturnType = overriddenMethodType.getReturnType();
     // We get the return type from the Symbol; the type attached to tree may not have correct
     // annotations for array types
@@ -4636,7 +4664,11 @@ public final class GenericsChecks {
     if (!subtypeParameterNullability(
         overriddenMethodReturnType, overridingMethodReturnType, state)) {
       reportInvalidOverridingMethodReturnTypeError(
-          tree, overriddenMethodReturnType, overridingMethodReturnType, state);
+          tree,
+          overriddenMethodReturnType,
+          overridingMethodReturnType,
+          overriddenMethodUnannotated,
+          state);
     }
   }
 
@@ -4769,12 +4801,15 @@ public final class GenericsChecks {
     return Nullness.NONNULL;
   }
 
-  /**
-   * Returns a pretty-printed representation of type suitable for error messages. The representation
-   * uses simple names rather than fully-qualified names, and retains all type-use annotations.
-   */
+  /** Prints a type for diagnostics using simple names and showing nullable annotations. */
   private static String prettyTypeForError(Type type, VisitorState state) {
-    return type.accept(new GenericTypePrettyPrintingVisitor(state), null);
+    return prettyTypeForError(type, state, null);
+  }
+
+  /** Prints explicit non-null annotations as well when {@code nonNullAnnotationConfig} is set. */
+  private static String prettyTypeForError(
+      Type type, VisitorState state, @Nullable Config nonNullAnnotationConfig) {
+    return type.accept(new GenericTypePrettyPrintingVisitor(state, nonNullAnnotationConfig), null);
   }
 
   /**

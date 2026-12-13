@@ -8,6 +8,7 @@ import com.sun.tools.javac.code.Attribute;
 import com.sun.tools.javac.code.BoundKind;
 import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.code.Types;
+import com.uber.nullaway.Config;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -21,9 +22,12 @@ final class GenericTypePrettyPrintingVisitor
     extends Types.DefaultTypeVisitor<String, @Nullable Void> {
 
   private final VisitorState state;
+  private final @Nullable Config nonNullAnnotationConfig;
 
-  GenericTypePrettyPrintingVisitor(VisitorState state) {
+  /** Prints non-null annotations if {@code nonNullAnnotationConfig} is supplied. */
+  GenericTypePrettyPrintingVisitor(VisitorState state, @Nullable Config nonNullAnnotationConfig) {
     this.state = state;
+    this.nonNullAnnotationConfig = nonNullAnnotationConfig;
   }
 
   @Override
@@ -52,7 +56,7 @@ final class GenericTypePrettyPrintingVisitor
     if (!ASTHelpers.isSameType(enclosingType, Type.noType, state)) {
       sb.append(enclosingType.accept(this, null)).append('.');
     }
-    appendNullableAnnotationIfPresent(t, sb);
+    appendNullnessAnnotationIfPresent(t, sb);
     sb.append(t.tsym.getSimpleName());
     if (t.getTypeArguments().nonEmpty()) {
       sb.append('<');
@@ -63,25 +67,25 @@ final class GenericTypePrettyPrintingVisitor
     return sb.toString();
   }
 
-  /**
-   * Appends {@code "@Nullable "} to {@code sb} if {@code t} has a type-use {@code @Nullable}
-   * annotation. We ignore all other type use annotations, including {@code @NonNull} as it is the
-   * default
-   */
-  private void appendNullableAnnotationIfPresent(Type t, StringBuilder sb) {
+  /** Appends a nullable annotation, or an explicit non-null annotation when requested. */
+  private void appendNullnessAnnotationIfPresent(Type t, StringBuilder sb) {
     for (Attribute.TypeCompound compound : t.getAnnotationMirrors()) {
       String annotName = compound.type.accept(this, null);
       if ("Nullable".equals(annotName)) {
         sb.append("@Nullable ");
-        break;
+        return;
       }
+    }
+    if (nonNullAnnotationConfig != null
+        && GenericsUtils.isAnnotatedAsNonNull(t, nonNullAnnotationConfig)) {
+      sb.append("@NonNull ");
     }
   }
 
   @Override
   public String visitTypeVar(Type.TypeVar t, @Nullable Void unused) {
     StringBuilder sb = new StringBuilder();
-    appendNullableAnnotationIfPresent(t, sb);
+    appendNullnessAnnotationIfPresent(t, sb);
     sb.append(t.tsym.getSimpleName());
     return sb.toString();
   }
@@ -95,7 +99,7 @@ final class GenericTypePrettyPrintingVisitor
   @Override
   public String visitCapturedType(Type.CapturedType t, @Nullable Void s) {
     StringBuilder sb = new StringBuilder();
-    appendNullableAnnotationIfPresent(t, sb);
+    appendNullnessAnnotationIfPresent(t, sb);
     sb.append("capture of ");
     sb.append(t.wildcard.accept(this, null));
     return sb.toString();
@@ -105,7 +109,7 @@ final class GenericTypePrettyPrintingVisitor
   public String visitArrayType(Type.ArrayType t, @Nullable Void unused) {
     StringBuilder sb = new StringBuilder();
     sb.append(t.elemtype.accept(this, null)).append(' ');
-    appendNullableAnnotationIfPresent(t, sb);
+    appendNullnessAnnotationIfPresent(t, sb);
     return sb.append("[]").toString();
   }
 
