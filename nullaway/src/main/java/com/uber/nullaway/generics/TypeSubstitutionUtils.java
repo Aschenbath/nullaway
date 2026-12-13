@@ -729,6 +729,9 @@ public class TypeSubstitutionUtils {
       if (!(other instanceof Type.WildcardType wildcardType)) {
         return restoreWildcardUpperBoundAnnotation(wt, wt.bound, other);
       }
+      // A bare wildcard from unmarked code carries the UNSPECIFIED marker on the wildcard itself.
+      // If substitution gives wt an explicit extends bound, copy the marker onto that bound,
+      // where the containment check looks for it. Otherwise, copy it onto the wildcard itself.
       if (UnspecifiedNullness.isUnspecified(wildcardType)) {
         return wt.kind == BoundKind.EXTENDS
             ? restoreWildcardUpperBoundAnnotation(wt, wt.bound, wildcardType)
