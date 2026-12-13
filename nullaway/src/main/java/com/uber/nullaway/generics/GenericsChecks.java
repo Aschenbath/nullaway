@@ -74,6 +74,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.type.ExecutableType;
@@ -3225,13 +3226,16 @@ public final class GenericsChecks {
       Symbol.MethodSymbol overriddenMethod,
       Type overriddenMethodType,
       VisitorState state) {
+    CodeAnnotationInfo annotationInfo = CodeAnnotationInfo.instance(state.context);
     boolean overriddenMethodUnannotated =
-        CodeAnnotationInfo.instance(state.context)
-            .isSymbolUnannotated(overriddenMethod, config, handler);
+        annotationInfo.isSymbolUnannotated(overriddenMethod, config, handler);
+    CheckIdenticalNullabilityVisitor visitor =
+        new CheckIdenticalNullabilityVisitor(
+            state, this, config, handler, overrideSupertypePreparer(state, annotationInfo));
     checkTypeParameterNullnessForOverridingMethodReturnType(
-        tree, overriddenMethodType, overriddenMethodUnannotated, state);
+        tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
     checkTypeParameterNullnessForOverridingMethodParameterType(
-        tree, overriddenMethodType, overriddenMethodUnannotated, state);
+        tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
     if (!overriddenMethodUnannotated) {
       checkMethodTypeVariableUpperBoundNullnessForOverriding(
           tree, overridingMethod, overriddenMethod, overriddenMethodType, state);
@@ -3319,11 +3323,7 @@ public final class GenericsChecks {
             overriddenMethod,
             declarationType,
             config,
-            (declaringClass, declaredSupertype) ->
-                annotationInfo.isClassNullAnnotated(declaringClass, config, handler)
-                    ? declaredSupertype
-                    : UnspecifiedNullness.markSupertype(
-                        declaringClass, declaredSupertype, state, config));
+            overrideSupertypePreparer(state, annotationInfo));
     Type.MethodType methodType = substitutedMethodType.asMethodType();
     Type.MethodType modeledMethodType =
         handler.onOverrideMethodType(overriddenMethod, methodType, state, null);
@@ -3334,6 +3334,23 @@ public final class GenericsChecks {
       return new Type.ForAll(forAll.tvars, modeledMethodType);
     }
     return modeledMethodType;
+  }
+
+  /**
+   * Returns a function that marks unspecified nullness in supertype clauses for override checking.
+   *
+   * @param state the visitor state for the override
+   * @param annotationInfo the null-marked scopes for the current compilation
+   * @return a function that receives a declaring class or interface and its declared supertype. It
+   *     marks unspecified components of the supertype when the declaration is null-unmarked and
+   *     otherwise returns the declared supertype directly.
+   */
+  private BiFunction<Symbol.ClassSymbol, Type, Type> overrideSupertypePreparer(
+      VisitorState state, CodeAnnotationInfo annotationInfo) {
+    return (declaringClass, declaredSupertype) ->
+        annotationInfo.isClassNullAnnotated(declaringClass, config, handler)
+            ? declaredSupertype
+            : UnspecifiedNullness.markSupertype(declaringClass, declaredSupertype, state, config);
   }
 
   /**
@@ -4607,21 +4624,22 @@ public final class GenericsChecks {
   }
 
   /**
-   * This method compares the type parameter annotations for overriding method parameters with
-   * corresponding type parameters for the overridden method and reports an error if they don't
-   * match
+   * Reports incompatible nested nullness in an overriding method's parameter types.
    *
    * @param tree tree for overriding method
    * @param overriddenMethodType type of the overridden method
    * @param overriddenMethodUnannotated whether the diagnostic should show explicit non-null
    *     annotations on the overridden type
    * @param state the visitor state
+   * @param visitor the nested comparison visitor that preserves unspecified nullness from supertype
+   *     clauses
    */
   private void checkTypeParameterNullnessForOverridingMethodParameterType(
       MethodTree tree,
       Type overriddenMethodType,
       boolean overriddenMethodUnannotated,
-      VisitorState state) {
+      VisitorState state,
+      CheckIdenticalNullabilityVisitor visitor) {
     List<? extends VariableTree> methodParameters = tree.getParameters();
     List<Type> overriddenMethodParameterTypes = overriddenMethodType.getParameterTypes();
     for (int i = 0; i < methodParameters.size(); i++) {
@@ -4630,7 +4648,7 @@ public final class GenericsChecks {
       if (overridingMethodParameterType != null) {
         // allow contravariant subtyping
         if (!subtypeParameterNullability(
-            overridingMethodParameterType, overriddenMethodParameterType, state)) {
+            overridingMethodParameterType, overriddenMethodParameterType, state, visitor)) {
           reportInvalidOverridingMethodParamTypeError(
               methodParameters.get(i),
               overriddenMethodParameterType,
@@ -4643,21 +4661,22 @@ public final class GenericsChecks {
   }
 
   /**
-   * This method compares the type parameter annotations for an overriding method's return type with
-   * corresponding type parameters for the overridden method and reports an error if they don't
-   * match
+   * Reports incompatible nested nullness in an overriding method's return type.
    *
    * @param tree tree for overriding method
    * @param overriddenMethodType type of the overridden method
    * @param overriddenMethodUnannotated whether the diagnostic should show explicit non-null
    *     annotations on the overridden type
    * @param state the visitor state
+   * @param visitor the nested comparison visitor that preserves unspecified nullness from supertype
+   *     clauses
    */
   private void checkTypeParameterNullnessForOverridingMethodReturnType(
       MethodTree tree,
       Type overriddenMethodType,
       boolean overriddenMethodUnannotated,
-      VisitorState state) {
+      VisitorState state,
+      CheckIdenticalNullabilityVisitor visitor) {
     Type overriddenMethodReturnType = overriddenMethodType.getReturnType();
     // We get the return type from the Symbol; the type attached to tree may not have correct
     // annotations for array types
@@ -4667,7 +4686,7 @@ public final class GenericsChecks {
     }
     // allow covariant subtyping
     if (!subtypeParameterNullability(
-        overriddenMethodReturnType, overridingMethodReturnType, state)) {
+        overriddenMethodReturnType, overridingMethodReturnType, state, visitor)) {
       reportInvalidOverridingMethodReturnTypeError(
           tree,
           overriddenMethodReturnType,

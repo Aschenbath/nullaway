@@ -2867,6 +2867,49 @@ public class GenericsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void covariantOverrideUsesScopeOfReturnSupertypeArguments() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+            @NullMarked
+            class Test {
+              interface Box<T extends @Nullable Object> {}
+              @NullUnmarked interface UnmarkedChild extends Box<String> {}
+              @NullUnmarked interface ExplicitChild extends Box<@NonNull String> {}
+              interface MarkedChild extends Box<String> {}
+
+              @NullUnmarked
+              interface Legacy {
+                Box<@Nullable String> fromUnmarkedClause();
+                Box<@Nullable String> fromExplicitClause();
+                Box<@Nullable String> fromMarkedClause();
+                Box<? extends Box<@Nullable String>> fromNestedUnmarkedClause();
+              }
+              interface Marked {
+                Box<@Nullable String> fromUnmarkedClauseWithMarkedMethod();
+              }
+
+              abstract static class Impl implements Legacy, Marked {
+                @Override public abstract UnmarkedChild fromUnmarkedClause();
+                @Override public abstract UnmarkedChild fromUnmarkedClauseWithMarkedMethod();
+                @Override public abstract Box<? extends UnmarkedChild> fromNestedUnmarkedClause();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract ExplicitChild fromExplicitClause();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract MarkedChild fromMarkedClause();
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void passAnnotatedLambdaOrMethodRefToUnannotatedCode() {
     makeHelper()
         .addSourceLines(

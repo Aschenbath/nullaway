@@ -68,6 +68,30 @@ public class TypeSubstitutionUtils {
    */
   public static @Nullable Type asSuper(
       Types types, Type subtype, Symbol.ClassSymbol superTypeSymbol, Config config) {
+    return asSuper(types, subtype, superTypeSymbol, config, null);
+  }
+
+  /**
+   * Returns the subtype as the requested supertype, preserving nullness annotations on type
+   * arguments from the inheritance path. For a type variable, the path starts at its upper bound.
+   *
+   * @param types the javac type utilities used to resolve the supertype
+   * @param subtype the starting type whose type arguments are substituted along the path
+   * @param superTypeSymbol the class or interface symbol that identifies the end of the path
+   * @param config the NullAway configuration used to interpret nullness annotations during
+   *     substitution
+   * @param prepareSupertype a function applied to each supertype clause on the inheritance path. It
+   *     receives the declaring class or interface and the declared supertype, then returns the type
+   *     to substitute into. Pass {@code null} to use each declared supertype directly.
+   * @return the supertype with annotations from the substituted type arguments, or {@code null} if
+   *     javac cannot resolve the supertype
+   */
+  static @Nullable Type asSuper(
+      Types types,
+      Type subtype,
+      Symbol.ClassSymbol superTypeSymbol,
+      Config config,
+      @Nullable BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype) {
     Type asSuper = types.asSuper(subtype, superTypeSymbol);
     if (asSuper == null) {
       return null;
@@ -78,7 +102,7 @@ public class TypeSubstitutionUtils {
     }
     Type annotatedSupertype =
         inheritingType instanceof DeclaredType declaredType
-            ? getAnnotatedSupertype(declaredType, superTypeSymbol, types, config)
+            ? getAnnotatedSupertype(declaredType, superTypeSymbol, types, config, prepareSupertype)
             : null;
     if (annotatedSupertype == null) {
       return asSuper;

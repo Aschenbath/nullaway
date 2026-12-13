@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiFunction;
 import javax.lang.model.type.NullType;
 import javax.lang.model.type.TypeKind;
 import org.jspecify.annotations.Nullable;
@@ -31,6 +32,7 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
   private final GenericsChecks genericsChecks;
   private final Config config;
   private final Handler handler;
+  private final @Nullable BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype;
 
   /** Successful containment checks, reusable for the lifetime of this visitor. */
   private @Nullable Set<ContainmentKey> successfulWildcardComparisons;
@@ -100,12 +102,41 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
     }
   }
 
+  /**
+   * Creates a visitor that compares nested nullness using supertype clauses as declared.
+   *
+   * @param state the visitor state for the comparison
+   * @param genericsChecks the checker that compares nested and array component types
+   * @param config the NullAway configuration used to interpret nullness annotations
+   * @param handler the handler used to resolve wildcard bounds
+   */
   CheckIdenticalNullabilityVisitor(
       VisitorState state, GenericsChecks genericsChecks, Config config, Handler handler) {
+    this(state, genericsChecks, config, handler, null);
+  }
+
+  /**
+   * Creates a visitor for comparing nested nullness.
+   *
+   * @param state the visitor state for the comparison
+   * @param genericsChecks the checker that compares nested and array component types
+   * @param config the NullAway configuration used to interpret nullness annotations
+   * @param handler the handler used to resolve wildcard bounds
+   * @param prepareSupertype a function that supplies the type to substitute into for each supertype
+   *     clause, given its declaring class or interface and declared supertype. Pass {@code null} to
+   *     use each declared supertype directly.
+   */
+  CheckIdenticalNullabilityVisitor(
+      VisitorState state,
+      GenericsChecks genericsChecks,
+      Config config,
+      Handler handler,
+      @Nullable BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype) {
     this.state = state;
     this.genericsChecks = genericsChecks;
     this.config = config;
     this.handler = handler;
+    this.prepareSupertype = prepareSupertype;
   }
 
   /**
@@ -146,7 +177,8 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
     // The base type of rhsType may be a subtype of lhsType's base type.  In such cases, we must
     // compare lhsType against the supertype of rhsType with a matching base type.
     Type rhsTypeAsSuper =
-        TypeSubstitutionUtils.asSuper(types, rhsType, (Symbol.ClassSymbol) lhsType.tsym, config);
+        TypeSubstitutionUtils.asSuper(
+            types, rhsType, (Symbol.ClassSymbol) lhsType.tsym, config, prepareSupertype);
     if (rhsTypeAsSuper == null) {
       // Surprisingly, this can in fact occur, in cases involving raw types.  See, e.g.,
       // GenericsTests#issue1082 and https://github.com/uber/NullAway/pull/1086. Bail out.
