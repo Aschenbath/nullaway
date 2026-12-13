@@ -2726,6 +2726,8 @@ public class GenericsTests extends NullAwayTestsBase {
                 @NonNull String[] nonNullArrayElement();
                 Box<? extends String> unspecifiedWildcardBound();
                 Box<? extends @NonNull String> nonNullWildcardBound();
+                void superParam(Box<? super String> box);
+                void superParamNonNull(Box<? super @NonNull String> box);
                 void unspecifiedUnboundedWildcard(Box<?> box);
                 StrictBox<?> unspecifiedUnboundedReturn();
               }
@@ -2755,6 +2757,10 @@ public class GenericsTests extends NullAwayTestsBase {
                 @Override
                 // BUG: Diagnostic contains: Method returns Box<? extends @Nullable String>, but overridden method returns Box<? extends @NonNull String>
                 public abstract Box<? extends @Nullable String> nonNullWildcardBound();
+                @Override public abstract void superParam(Box<? super @Nullable String> box);
+                @Override
+                // BUG: Diagnostic contains: Parameter has type Box<? super @Nullable String>, but overridden method has parameter type Box<? super @NonNull String>
+                public abstract void superParamNonNull(Box<? super @Nullable String> box);
                 @Override public abstract void unspecifiedUnboundedWildcard(Box<? extends Object> box);
                 @Override public abstract StrictBox<? extends @Nullable Object> unspecifiedUnboundedReturn();
               }
