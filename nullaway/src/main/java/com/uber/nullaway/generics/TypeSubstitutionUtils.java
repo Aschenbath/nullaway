@@ -169,9 +169,10 @@ public class TypeSubstitutionUtils {
   /**
    * Returns a copy of an unbounded wildcard with a new implicit upper bound.
    *
-   * <p>javac stores the formal type variable used to compute the effective upper bound in {@link
-   * Type.WildcardType#bound}. Copying the wildcard and that type variable lets callers update the
-   * bound without mutating shared javac types.
+   * <p>Under JSpecify, an unbounded wildcard uses the upper bound of the formal type variable to
+   * which it is passed. javac stores that formal type variable in {@link Type.WildcardType#bound}.
+   * This method copies both the wildcard and that type variable before updating the latter's upper
+   * bound, so the wildcard remains unbounded and shared javac types are not mutated.
    *
    * @param wildcard the unbounded wildcard to copy
    * @param upperBound the new implicit upper bound

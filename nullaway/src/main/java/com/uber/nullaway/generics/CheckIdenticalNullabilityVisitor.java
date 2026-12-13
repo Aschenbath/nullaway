@@ -315,7 +315,8 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
    * ? extends S} contains actual arguments whose upper bound is a subtype of {@code S}. A formal
    * {@code ? super S} contains concrete actuals {@code T} and wildcard actuals {@code ? super T}
    * when {@code S <: T}. A bare wildcard uses its effective upper bound for the structural
-   * comparison, while a marker on the wildcard makes that bound's root nullness unspecified.
+   * comparison, while an unspecified nullness marker on the wildcard makes that bound's root
+   * nullness unspecified.
    *
    * @param lhsWildcard the formal wildcard type argument on the left
    * @param lhsUpperBound the upper bound of {@code lhsWildcard}
@@ -412,11 +413,12 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
   }
 
   /**
-   * Checks whether the actual type argument on the right is a nullability-aware subtype of the
-   * formal type argument on the left. An unspecified component permits either nullability at the
-   * root. {@code unspecifiedBound} applies when a bare wildcard carries the marker for its implicit
-   * bound. Nested components are checked by {@link GenericsChecks#subtypeParameterNullability(Type,
-   * Type, VisitorState)}.
+   * Checks whether {@code rhsType} is a nullability-aware subtype of {@code lhsType}.
+   *
+   * <p>A nullable {@code rhsType} is incompatible with a non-null {@code lhsType} unless either
+   * type has unspecified nullness or comes from a bare wildcard with an unspecified implicit upper
+   * bound. If the top-level compatibility check passes, the method then compares nested components
+   * using {@link GenericsChecks#subtypeParameterNullability(Type, Type, VisitorState)}.
    */
   private boolean typeArgumentSubtype(Type lhsType, Type rhsType, boolean unspecifiedBound) {
     boolean isLHSNullableAnnotated = genericsChecks.isNullableAnnotated(lhsType);
