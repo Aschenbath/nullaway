@@ -296,8 +296,8 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
   }
 
   /**
-   * Checks matching top-level nullability and recursively checks nested nullability. An unspecified
-   * top-level component may match either nullability.
+   * Returns whether the two types have compatible nested nullability and either match at the top
+   * level or have unspecified top-level nullness on either side.
    */
   private boolean haveIdenticalNullability(Type lhsType, Type rhsType) {
     boolean isLHSNullableAnnotated = genericsChecks.isNullableAnnotated(lhsType);
