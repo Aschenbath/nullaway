@@ -1,6 +1,7 @@
 package com.uber.nullaway.generics;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
 import static com.google.errorprone.BugPattern.SeverityLevel.SUGGESTION;
 import static com.google.errorprone.matchers.Description.NO_MATCH;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -71,8 +72,6 @@ public class PolyNullProjectionTests {
                   List<? extends Object> shape, List<? extends @Nullable Object> evidence) { carrier(null); }
               static <T extends @Nullable Object> void explicitNonNullConflict(
                   List<Object> shape, List<@Nullable Object> evidence) { carrier(null); }
-              static <T extends @Nullable Object, F extends List<@Nullable Object>> void foreignInput(
-                  List<Object> shape, F evidence) { carrier(null); }
               static <T extends @Nullable Object, U extends @Nullable Object> void sharedNominal(
                   List<String> shape, List<@Nullable String> evidence,
                   List<Integer> otherShape, List<@Nullable Integer> otherEvidence) { carrier(null); }
@@ -97,19 +96,63 @@ public class PolyNullProjectionTests {
         .doTest();
   }
 
+  @Test
+  public void assertionFailuresBecomeDiagnosticsAndDoNotStopLaterFixtures() {
+    CompilationTestHelper.newInstance(ProjectionChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.List;
+            import org.jspecify.annotations.Nullable;
+            class Test {
+              static Object carrier(Object value) { return value; }
+              // BUG: Diagnostic contains: assertionFailureFirst: Shape java.lang.String must match evidence java.lang.Integer
+              static <T> void assertionFailureFirst(String shape, Integer evidence) {}
+              static <T extends @Nullable Object> void nullableSubtype(
+                  List<Object> shape, List<@Nullable Object> evidence) { carrier(null); }
+              // BUG: Diagnostic contains: assertionFailureSecond: Shape java.lang.Integer must match evidence java.lang.String
+              static <T> void assertionFailureSecond(Integer shape, String evidence) {}
+            }
+            """)
+        .doTest();
+  }
+
   /** Checks both directions, late bounds, missing structure, and genuine non-null conflicts. */
   @BugPattern(summary = "Checks actual PolyNull projection evidence", severity = SUGGESTION)
   public static final class ProjectionChecker extends BugChecker
       implements BugChecker.MethodTreeMatcher {
-    /** Runs one scenario using compiler-attributed types and a fresh owned PolyNull context. */
-    @SuppressWarnings("MemoizeConstantVisitorStateLookups") // Per-compilation test fixture.
+    /** Reports fixture assertions as diagnostics without preventing subsequent checks. */
     @Override
     public Description matchMethod(MethodTree tree, VisitorState state) {
+      try {
+        return checkMethod(tree, state);
+      } catch (AssertionError failed) {
+        return buildDescription(tree)
+            .setMessage(tree.getName() + ": " + failed.getMessage())
+            .build();
+      }
+    }
+
+    /** Runs one scenario using compiler-attributed types and a fresh owned PolyNull context. */
+    @SuppressWarnings("MemoizeConstantVisitorStateLookups") // Per-compilation test fixture.
+    private Description checkMethod(MethodTree tree, VisitorState state) {
       Symbol.MethodSymbol method = ASTHelpers.getSymbol(tree);
       if (method == null || method.getTypeParameters().isEmpty()) {
         return NO_MATCH;
       }
       String scenario = tree.getName().toString();
+      if (scenario.startsWith("assertionFailure")) {
+        assertWithMessage(
+                "Shape %s must match evidence %s",
+                method.getParameters().get(0).type, method.getParameters().get(1).type)
+            .that(
+                state
+                    .getTypes()
+                    .isSameType(
+                        method.getParameters().get(0).type, method.getParameters().get(1).type))
+            .isTrue();
+        return NO_MATCH;
+      }
       NullAway analysis =
           new NullAway(
               ErrorProneFlags.fromMap(
@@ -199,9 +242,6 @@ public class PolyNullProjectionTests {
       Type nullableObject =
           TypeSubstitutionUtils.typeWithAnnot(
               state.getSymtab().objectType, GenericsChecks.getSyntheticNullableAnnotType(state));
-      if (scenario.equals("foreignInput")) {
-        solver.registerExternalInferenceSymbols(Set.of(method.getTypeParameters().get(1)));
-      }
       if (!scenario.equals("lateNullableEvidence") && !scenario.startsWith("symbolicShape")) {
         solver.addSubtypeConstraint(evidence, alpha, false);
       }
@@ -273,12 +313,6 @@ public class PolyNullProjectionTests {
         assertThat(solver.knownNullness(new ConstraintSolver.InferenceVariable(t, invocation)))
             .isEqualTo(com.uber.nullaway.Nullness.NONNULL);
       }
-      if (scenario.equals("foreignInput")) {
-        assertThat(solution.inputDependencies().variables()).contains(key);
-        assertThat(solution.inputDependencies().isIndependentForSite(invocation)).isFalse();
-        assertThat(solver.hasExternalInputDependency(qualifier)).isTrue();
-        return NO_MATCH;
-      }
       if (scenario.equals("noShape")
           || scenario.equals("rawShape")
           || scenario.equals("symbolicShape")
@@ -296,7 +330,6 @@ public class PolyNullProjectionTests {
                 GenericsUtils.isAnnotatedAsNullable(
                     solution.inferredTypes().get(key), analysis.getConfig()))
             .isEqualTo(!scenario.startsWith("nonNull"));
-        assertThat(solution.inputDependencies().variables()).isEmpty();
       }
       return NO_MATCH;
     }

@@ -581,7 +581,8 @@ public class NullAway extends BugChecker
     }
   }
 
-  private Symbol.MethodSymbol getSymbolOfSuperConstructor(
+  /** Returns the superclass constructor invoked by an anonymous class's forwarding constructor. */
+  public Symbol.MethodSymbol getSymbolOfSuperConstructor(
       Symbol.MethodSymbol anonClassConstructorSymbol, VisitorState state) {
     // get the statements in the body of the anonymous class constructor
     List<? extends StatementTree> statements =

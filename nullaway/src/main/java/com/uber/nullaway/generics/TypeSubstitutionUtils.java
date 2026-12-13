@@ -147,26 +147,30 @@ public class TypeSubstitutionUtils {
     return restoreReceiverInstantiatedMethodBounds(types, site, sym, origType, result, config);
   }
 
-  /**
-   * Restores missing declaration-bound nullness from a method's authoritative raw type attributes.
-   * Anonymous-class attribution can strip annotations from constructor type-variable bounds before
-   * inference starts. Raw bound indices and type paths identify the exact annotated positions; a
-   * nested nullable annotation must not make the entire bound nullable. Changed variables, their
-   * peer occurrences, and the executable type are detached without modifying the member symbol.
-   *
-   * @return the member's declaration type, with detached variables if bound annotations were lost
-   */
+  /** Restores bound annotations lost during attribution without mutating the declaration. */
   public static Type restoreMemberDeclarationBounds(Types types, Symbol member, Config config) {
-    if (!(member instanceof Symbol.MethodSymbol)
-        || !(member.type instanceof Type.ForAll declaration)) {
+    if (!(member instanceof Symbol.MethodSymbol method)) {
       return member.type;
+    }
+    return restoreMemberDeclarationBounds(types, member.type, method, config);
+  }
+
+  /**
+   * Restores declaration attributes onto a forwarding executable's bounds by constructor variable
+   * index, retaining the executable's variable symbols and leaving both declarations untouched.
+   */
+  static Type restoreMemberDeclarationBounds(
+      Types types, Type memberType, Symbol.MethodSymbol annotationSource, Config config) {
+    if (!(memberType instanceof Type.ForAll declaration)
+        || declaration.tvars.size() != annotationSource.getTypeParameters().size()) {
+      return memberType;
     }
     java.util.List<Type> bounds = new java.util.ArrayList<>();
     for (Type variable : declaration.tvars) {
       bounds.add(((Type.TypeVar) variable).getUpperBound());
     }
     boolean changed = false;
-    for (Attribute.TypeCompound annotation : member.getRawTypeAttributes()) {
+    for (Attribute.TypeCompound annotation : annotationSource.getRawTypeAttributes()) {
 
       if (annotation.position.type != TargetType.METHOD_TYPE_PARAMETER_BOUND
           || annotation.type.tsym == null) {
@@ -712,32 +716,6 @@ public class TypeSubstitutionUtils {
     }
   }
 
-  /**
-   * Substitutes complete inferred types into a generic method reference's still-symbolic method
-   * type, including nested type arguments and array components.
-   *
-   * <p>Unlike {@link #updateMethodTypeWithInferredNullability}, this replaces type-variable
-   * occurrences with the inferred types themselves rather than only overlaying their annotations.
-   * Explicit nullability annotations on each original occurrence take precedence over the inferred
-   * top-level annotation; nested annotations of the replacement are retained. Solver fallback
-   * values that are annotated declared type variables remain symbolic: their upper bounds are not
-   * used as replacement types. Variables absent from the inference map are left unchanged.
-   *
-   * @param methodType the original method-reference type, which may still contain type variables
-   * @param inferredTypes complete inferred substitutions for this method-reference site
-   * @param state the visitor state
-   * @param config the NullAway config
-   * @return the method type with complete inferred substitutions applied
-   */
-  static Type.MethodType substituteInferredTypesForGenericMethodReference(
-      Type.MethodType methodType,
-      Map<Element, Type> inferredTypes,
-      VisitorState state,
-      Config config) {
-    return (Type.MethodType)
-        substituteTypeVariables(methodType, inferredTypes, state.getTypes(), config);
-  }
-
   @SuppressWarnings("ReferenceEquality")
   private static List<Type> updateTypeListNullability(
       List<Type> typesToUpdate,
@@ -836,7 +814,7 @@ public class TypeSubstitutionUtils {
         // no structure inferred for this type variable
         return target;
       }
-      return applyNestedAnnotations(inferredType, target, types, config);
+      return overlayInferredTypeAnnotations(inferredType, target, types, config, true);
     }
     if (origType instanceof Type.IntersectionClassType original
         && target instanceof Type.IntersectionClassType intersection) {
@@ -919,24 +897,6 @@ public class TypeSubstitutionUtils {
       }
     }
     return target;
-  }
-
-  /**
-   * Applies the nested nullability annotations of {@code inferredType} (annotations on its type
-   * arguments, enclosing type, or array component type, recursively) to {@code target}, keeping the
-   * top-level annotations of {@code target}. If {@code inferredType} is a class type for a
-   * different class than {@code target} (e.g., a subtype), it is first viewed as an instance of the
-   * class of {@code target}. If the two types cannot be aligned, returns {@code target}.
-   *
-   * @param inferredType the inferred type, whose nested annotations to apply
-   * @param target the type to update
-   * @param types the javac types instance
-   * @param config the NullAway config
-   * @return the updated type, or {@code target} itself if no updates were made
-   */
-  private static Type applyNestedAnnotations(
-      Type inferredType, Type target, Types types, Config config) {
-    return overlayInferredTypeAnnotations(inferredType, target, types, config, true);
   }
 
   /**

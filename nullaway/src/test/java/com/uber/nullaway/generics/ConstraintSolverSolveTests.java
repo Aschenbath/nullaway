@@ -22,8 +22,15 @@ import com.uber.nullaway.NullAwayTestsBase;
 import com.uber.nullaway.Nullness;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
 import com.uber.nullaway.generics.ConstraintSolver.Solution;
+import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.lang.model.element.Element;
 import org.junit.Test;
 
@@ -79,6 +86,105 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
                   void deferredFailure(@Nullable String nullable, String nonNull) {}
             }
             """)
+        .doTest();
+  }
+
+  @Test
+  public void nestedLowerChainsHaveBoundedWork() {
+    checkPerformanceFixtures("chain", 12, 24);
+  }
+
+  @Test
+  public void sharedLowerSlotsHaveLinearPreparationWork() {
+    checkPerformanceFixtures("sharedLowers", 48, 96);
+  }
+
+  @Test
+  public void materializedLowerValidationHasLinearWork() {
+    checkPerformanceFixtures("materializedLowers", 48, 96);
+  }
+
+  @Test
+  public void opaqueLowerSlotsDoNotHideLaterConflicts() {
+    CompilationTestHelper.newInstance(SolveChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import org.jspecify.annotations.*;
+            @NullMarked class Test {
+              static class Box<X extends @Nullable Object> {}
+              static class Pair<X extends @Nullable Object, Y extends @Nullable Object> {}
+              static class Outer<X extends @Nullable Object> { class Inner {} }
+              <T> void lowerEvidenceNestedConflict(Box<Pair<String, String>> shape,
+                  Box raw, Box<Pair<?, ?>> opaque, Box<Pair<String, ?>> first,
+                  Box<Pair<?, String>> second, Box<Pair<@Nullable String, String>> conflict) {}
+              <T> void lowerEvidenceNestedConsistent(Box<Pair<String, String>> shape,
+                  Box raw, Box<Pair<?, ?>> opaque, Box<Pair<String, ?>> first,
+                  Box<Pair<?, String>> second, Box<Pair<String, String>> consistent) {}
+              <T, U extends @Nullable Object> void lowerEvidenceFixedConflict(
+                  Box<Pair<String, String>> shape, Box<Pair<U, String>> opaque,
+                  Box<Pair<String, String>> first, Box<Pair<@Nullable String, String>> conflict) {}
+              <T, U extends @Nullable Object> void lowerEvidenceFixedRootConflict(
+                  Box<Pair<String, String>> shape, Box<Pair<?, String>> opaque,
+                  Box<Pair<@Nullable U, String>> root, Box<Pair<String, String>> first) {}
+              <T> void lowerEvidenceArrayCovariance(Box<String>[] shape,
+                  Box<?>[] opaque, Box<String>[] first, @Nullable Box<String>[] second) {}
+              <T> void lowerEvidenceInvariantArrayConflict(Box<String[]> shape,
+                  Box<?> opaque, Box<String[]> first, Box<@Nullable String[]> conflict) {}
+              <T> void lowerEvidenceWildcardConflict(Box<? extends Pair<String, String>> shape,
+                  Box<? extends Pair<?, ?>> opaque, Box<? extends Pair<String, ?>> first,
+                  Box<? extends Pair<@Nullable String, String>> conflict) {}
+              <T> void lowerEvidenceWildcardCovariance(Box<? extends Pair<String, String>> shape,
+                  Box<? extends Pair<?, ?>> opaque, Box<? extends Pair<String, String>> first,
+                  Box<? extends @Nullable Pair<String, String>> second) {}
+              <T> void lowerEvidenceEnclosingConflict(Box<Outer<String>.Inner> shape,
+                  Box<Outer<?>.Inner> opaque, Box<Outer<String>.Inner> first,
+                  Box<Outer<@Nullable String>.Inner> conflict) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void structuredBoundsReuseSnapshotsAndInvalidateAfterUpdates() {
+    checkPerformanceFixtures("boundSnapshots", 2);
+  }
+
+  @Test
+  public void symbolMembershipScansSharedAndRecursiveBoundsOnce() {
+    CompilationTestHelper.newInstance(SolveChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            class Test {
+              <T extends Comparable<T>, U> void symbolScan(T value, U other) {}
+            }
+            """)
+        .doTest();
+  }
+
+  /** Creates real javac declarations at two sizes for deterministic work-count regressions. */
+  private void checkPerformanceFixtures(String prefix, int... depths) {
+    StringBuilder source =
+        new StringBuilder(
+            "import org.jspecify.annotations.*; @NullMarked class Test { "
+                + "static class Box<T extends @Nullable Object> {} ");
+    for (int depth : depths) {
+      List<String> declarations = new ArrayList<>();
+      for (int index = 0; index < depth; index++) {
+        declarations.add("T" + index + " extends @Nullable Object");
+      }
+      source
+          .append("<")
+          .append(String.join(",", declarations))
+          .append("> void ")
+          .append(prefix)
+          .append(depth)
+          .append("(Box<String> box, String word) {}");
+    }
+    source.append("}");
+    CompilationTestHelper.newInstance(SolveChecker.class, getClass())
+        .addSourceLines("Test.java", source.toString())
         .doTest();
   }
 
@@ -233,7 +339,19 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         return NO_MATCH;
       }
       ConstraintSolver solver = new ConstraintSolverImpl(analysis.getConfig(), state, analysis);
-      if (tree.getName().contentEquals("ownedVariables")) {
+      if (tree.getName().toString().startsWith("chain")) {
+        checkChain(tree, method, solver, state);
+      } else if (tree.getName().toString().startsWith("sharedLowers")) {
+        checkSharedLowers(tree, method, solver, state);
+      } else if (tree.getName().toString().startsWith("materializedLowers")) {
+        checkMaterializedLowers(tree, method, solver);
+      } else if (tree.getName().toString().startsWith("lowerEvidence")) {
+        checkLowerEvidence(tree, method, solver);
+      } else if (tree.getName().toString().startsWith("boundSnapshots")) {
+        checkBoundSnapshots(tree, method, solver, state);
+      } else if (tree.getName().contentEquals("symbolScan")) {
+        checkSymbolScan(method, state);
+      } else if (tree.getName().contentEquals("ownedVariables")) {
         checkOwnedVariables(tree, method, solver, state, analysis);
       } else if (tree.getName().contentEquals("deferredFailure")) {
         checkDeferredFailure(tree, method, solver);
@@ -243,6 +361,258 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         checkCycleAndUpdate(tree, method, solver, state, analysis);
       }
       return NO_MATCH;
+    }
+
+    /**
+     * Fails if solving a chain of n nested lower bounds reads their original symbolic arguments
+     * more than 4n times. Materialized result types do not affect this original algorithm budget.
+     */
+    private static void checkChain(
+        MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver, VisitorState state) {
+      var declarations = method.getTypeParameters();
+      Type.ClassType box = (Type.ClassType) method.getParameters().get(0).type;
+      Type word = method.getParameters().get(1).type;
+      Map<Element, Type> instantiations = new LinkedHashMap<>();
+      Type instantiation = word;
+      for (int index = declarations.size() - 1; index >= 0; index--) {
+        instantiations.put(declarations.get(index), instantiation);
+        instantiation = withArgument(box, instantiation);
+      }
+      var fresh = solver.registerInferenceVariables(tree, declarations, instantiations);
+      AtomicInteger reads = new AtomicInteger();
+      int budget = 4 * declarations.size();
+      for (int index = 0; index < declarations.size(); index++) {
+        Type lower =
+            index + 1 == declarations.size()
+                ? word
+                : new CountingClassType(box, fresh.get(declarations.get(index + 1)), reads, budget);
+        solver.addSubtypeConstraint(lower, fresh.get(declarations.get(index)), false);
+      }
+      reads.set(0);
+      Solution result = solver.solve();
+      assertThat(result.inferredTypes()).hasSize(declarations.size());
+      for (Element declaration : declarations) {
+        Type inferred = result.inferredTypes().get(new InferenceVariable(declaration, tree));
+        Type expected = instantiations.get(declaration);
+        assertWithMessage("Expected same type: %s and %s", inferred, expected)
+            .that(state.getTypes().isSameType(inferred, expected))
+            .isTrue();
+        assertProper(inferred);
+      }
+      assertThat(reads.get()).isGreaterThan(0);
+      assertThat(reads.get()).isAtMost(budget);
+      assertThrows(UnsupportedOperationException.class, result.inferredTypes()::clear);
+    }
+
+    /** Counts preparation on symbolic sources and consistency checks on materialized lowers. */
+    private static void checkSharedLowers(
+        MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver, VisitorState state) {
+      var declarations = method.getTypeParameters();
+      Type.ClassType box = (Type.ClassType) method.getParameters().get(0).type;
+      Type word = method.getParameters().get(1).type;
+      Map<Element, Type> shapes = new LinkedHashMap<>();
+      declarations.forEach(declaration -> shapes.put(declaration, word));
+      shapes.put(declarations.head, box);
+      var fresh = solver.registerInferenceVariables(tree, declarations, shapes);
+      AtomicInteger reads = new AtomicInteger();
+      int budget = 160 * declarations.size();
+      for (int index = 1; index < declarations.size(); index++) {
+        solver.addSubtypeConstraint(
+            new CountingClassType(box, fresh.get(declarations.get(index)), reads, budget),
+            fresh.get(declarations.head),
+            false);
+      }
+      solver.addSubtypeConstraint(word, fresh.get(declarations.get(1)), false);
+      reads.set(0);
+      Solution result = solver.solve();
+      assertThat(result.isComplete()).isTrue();
+      assertThat(result.inferredTypes()).hasSize(declarations.size());
+      result
+          .inferredTypes()
+          .forEach(
+              (variable, type) -> {
+                Type expected = shapes.get(variable.typeVariable());
+                assertThat(state.getTypes().isSameType(type, expected)).isTrue();
+              });
+      assertThat(reads.get()).isGreaterThan(0);
+      assertThat(reads.get()).isAtMost(budget);
+      checkMaterializedLowers(tree, method, solver);
+    }
+
+    /**
+     * Measures final lower consistency directly, after substitution has removed symbolic variables.
+     * Equivalent materialized types are intentionally distinct objects: n symbolic bounds can all
+     * substitute to Box<String>, and comparing those objects must not perform n(n-1)/2 checks.
+     */
+    private static void checkMaterializedLowers(
+        MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver) {
+      Type.ClassType box = (Type.ClassType) method.getParameters().get(0).type;
+      Type word = method.getParameters().get(1).type;
+      int count = method.getTypeParameters().size();
+      AtomicInteger reads = new AtomicInteger();
+      int budget = 32 * count;
+      List<Type> materialized = new ArrayList<>();
+      for (int index = 0; index < count; index++) {
+        materialized.add(new CountingClassType(box, word, reads, budget));
+      }
+      InferenceVariable variable = new InferenceVariable(method.getTypeParameters().head, tree);
+      Set<InferenceVariable> inconsistent = new LinkedHashSet<>();
+      validateMaterializedLowers(solver, variable, materialized, box, inconsistent);
+      assertThat(inconsistent).isEmpty();
+      assertThat(reads.get()).isGreaterThan(0);
+      assertThat(reads.get()).isAtMost(budget);
+    }
+
+    /**
+     * Checks small opaque-position fixtures against every old-style pair and every rotation. The
+     * separate materialized-lower test enforces linear work without this deliberately quadratic
+     * oracle.
+     */
+    private static void checkLowerEvidence(
+        MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver) {
+      Element declaration = method.getTypeParameters().head;
+      Type shape = method.getParameters().head.type;
+      var fresh =
+          solver.registerInferenceVariables(tree, List.of(declaration), Map.of(declaration, shape));
+      List<Type> lowers = new ArrayList<>();
+      for (int index = 1; index < method.getParameters().size(); index++) {
+        Type lower = method.getParameters().get(index).type;
+        lowers.add(lower);
+        solver.addSubtypeConstraint(lower, fresh.get(declaration), false);
+      }
+      InferenceVariable variable = new InferenceVariable(declaration, tree);
+      boolean conflict = tree.getName().toString().endsWith("Conflict");
+      Set<InferenceVariable> pairwise = new LinkedHashSet<>();
+      for (int first = 0; first < lowers.size(); first++) {
+        for (int second = first + 1; second < lowers.size(); second++) {
+          validateMaterializedLowers(
+              solver, variable, List.of(lowers.get(first), lowers.get(second)), shape, pairwise);
+        }
+      }
+      assertWithMessage("Pairwise lower-consistency oracle for %s", tree.getName())
+          .that(pairwise.contains(variable))
+          .isEqualTo(conflict);
+      for (int rotation = 0; rotation < lowers.size(); rotation++) {
+        Set<InferenceVariable> inconsistent = new LinkedHashSet<>();
+        validateMaterializedLowers(solver, variable, lowers, shape, inconsistent);
+        assertWithMessage(
+                "Independent lower consistency for %s, rotation %s", tree.getName(), rotation)
+            .that(inconsistent.contains(variable))
+            .isEqualTo(conflict);
+        Collections.rotate(lowers, 1);
+      }
+      if (conflict) {
+        assertThat(solver.solve().inconsistentVariables()).contains(variable);
+      }
+    }
+
+    /** Runs the actual final-consistency entry point without counting setup or source discovery. */
+    private static void validateMaterializedLowers(
+        ConstraintSolver solver,
+        InferenceVariable variable,
+        List<Type> lowers,
+        Type shape,
+        Set<InferenceVariable> inconsistent) {
+      try {
+        var method =
+            ConstraintSolverImpl.class.getDeclaredMethod(
+                "validateLowerAnnotationsAtShape",
+                InferenceVariable.class,
+                List.class,
+                Type.class,
+                Set.class);
+        method.setAccessible(true);
+        method.invoke(solver, variable, lowers, shape, inconsistent);
+      } catch (InvocationTargetException failure) {
+        if (failure.getCause() instanceof AssertionError assertion) {
+          throw assertion;
+        }
+        throw new LinkageError(failure.getMessage(), failure.getCause());
+      } catch (ReflectiveOperationException failure) {
+        throw new LinkageError(failure.getMessage(), failure);
+      }
+    }
+
+    /** Checks snapshot cache hits, graph-version invalidation, and per-solve lifetime. */
+    private static void checkBoundSnapshots(
+        MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver, VisitorState state) {
+      var declarations = method.getTypeParameters();
+      Type.ClassType box = (Type.ClassType) method.getParameters().get(0).type;
+      Type word = method.getParameters().get(1).type;
+      var fresh =
+          solver.registerInferenceVariables(tree, declarations, Map.of(declarations.head, box));
+      AtomicInteger reads = new AtomicInteger();
+      CountingClassType lower = new CountingClassType(box, word, reads, Integer.MAX_VALUE);
+      solver.addSubtypeConstraint(lower, fresh.get(declarations.head), false);
+      InferenceVariable variable = new InferenceVariable(declarations.head, tree);
+      Object first = boundSnapshot(solver, variable);
+      reads.set(0);
+      assertThat(boundSnapshot(solver, variable)).isSameInstanceAs(first);
+      assertThat(reads.get()).isEqualTo(0);
+      Object firstResolution = solverDetail(solver, "resolveInvariantVariable", variable);
+      assertThat(firstResolution).isNotNull();
+      reads.set(0);
+      assertThat(solverDetail(solver, "resolveInvariantVariable", variable))
+          .isSameInstanceAs(firstResolution);
+      assertThat(reads.get()).isEqualTo(0);
+      // A distinct javac object with the same fingerprint must not change the graph version.
+      solver.addSubtypeConstraint(withArgument(box, word), fresh.get(declarations.head), false);
+      assertThat(boundSnapshot(solver, variable)).isSameInstanceAs(first);
+      Type nullableWord =
+          TypeSubstitutionUtils.typeWithAnnot(
+              word, GenericsChecks.getSyntheticNullableAnnotType(state));
+      solver.addSubtypeConstraint(
+          withArgument(box, nullableWord), fresh.get(declarations.head), false);
+      assertThat(solverDetail(solver, "resolveInvariantVariable", variable)).isNull();
+      Object updated = boundSnapshot(solver, variable);
+      assertThat(updated).isNotSameInstanceAs(first);
+      assertThat(boundSnapshot(solver, variable)).isSameInstanceAs(updated);
+      Solution result = solver.solve();
+      assertThat(result.inconsistentVariables()).contains(variable);
+      Object solved = boundSnapshot(solver, variable);
+      assertThat(solved).isNotSameInstanceAs(updated);
+      assertThat(boundSnapshot(solver, variable)).isSameInstanceAs(solved);
+      solver.solve();
+      assertThat(boundSnapshot(solver, variable)).isNotSameInstanceAs(solved);
+    }
+
+    /** Observes snapshot identity without exposing solver implementation details in its API. */
+    private static Object boundSnapshot(ConstraintSolver solver, InferenceVariable variable) {
+      return solverDetail(solver, "structuredBounds", variable);
+    }
+
+    /** Checks internal cache identity without adding a production-only testing API. */
+    private static Object solverDetail(
+        ConstraintSolver solver, String name, InferenceVariable variable) {
+      try {
+        var method = ConstraintSolverImpl.class.getDeclaredMethod(name, InferenceVariable.class);
+        method.setAccessible(true);
+        return method.invoke(solver, variable);
+      } catch (ReflectiveOperationException failure) {
+        throw new LinkageError(failure.getMessage(), failure);
+      }
+    }
+
+    /** The predicate sees each type-variable node once, even through a shared recursive bound. */
+    private static void checkSymbolScan(Symbol.MethodSymbol method, VisitorState state) {
+      var declarations = method.getTypeParameters();
+      Type variable = method.getParameters().head.type;
+      Type.ArrayType array = new Type.ArrayType(variable, state.getSymtab().arrayClass);
+      AtomicInteger visits = new AtomicInteger();
+      Set<Type.TypeVar> matches =
+          TypeVarWithSymbolCollector.collectMatching(
+              array,
+              symbol -> {
+                visits.incrementAndGet();
+                return symbol.equals(declarations.head);
+              });
+      assertThat(matches).containsExactly(variable);
+      assertThat(visits.get()).isEqualTo(1);
+      assertThat(TypeVarWithSymbolCollector.containsAny(array, declarations::contains)).isTrue();
+      assertThat(
+              TypeVarWithSymbolCollector.containsAny(
+                  array, symbol -> symbol.equals(declarations.get(1))))
+          .isFalse();
     }
 
     /**
@@ -500,6 +870,30 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
     private static Type withArgument(Type template, Type argument) {
       return TypeMetadataBuilder.TYPE_METADATA_BUILDER.createClassType(
           template, template.getEnclosingType(), com.sun.tools.javac.util.List.of(argument));
+    }
+  }
+
+  /** Throws on unbounded original-bound traversal rather than stalling a compiler thread. */
+  private static final class CountingClassType extends Type.ClassType {
+    private final AtomicInteger reads;
+    private final int budget;
+
+    CountingClassType(Type.ClassType template, Type argument, AtomicInteger reads, int budget) {
+      super(template.getEnclosingType(), com.sun.tools.javac.util.List.of(argument), template.tsym);
+      this.reads = reads;
+      this.budget = budget;
+    }
+
+    /**
+     * Counts original symbolic evidence only; substituted and overlaid types are ordinary types.
+     */
+    @Override
+    public com.sun.tools.javac.util.List<Type> getTypeArguments() {
+      if (reads.incrementAndGet() > budget) {
+        throw new AssertionError(
+            "Repeated nested-bound resolution exceeded " + budget + " argument reads");
+      }
+      return super.getTypeArguments();
     }
   }
 }

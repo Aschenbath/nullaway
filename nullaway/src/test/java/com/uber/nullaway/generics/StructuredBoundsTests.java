@@ -14,17 +14,21 @@ import com.google.errorprone.bugpatterns.BugChecker;
 import com.google.errorprone.matchers.Description;
 import com.google.errorprone.util.ASTHelpers;
 import com.sun.source.tree.MethodTree;
+import com.sun.tools.javac.code.BoundKind;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Type;
 import com.uber.nullaway.NullAway;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
+import java.lang.reflect.InvocationTargetException;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import javax.lang.model.element.Element;
 import org.junit.Test;
 
 /** Checks typed candidates and independent certification using compiler-attributed types. */
-public class FullTypeBoundsTests {
+public class StructuredBoundsTests {
 
   @Test
   public void typedSubstitutionsAndCertification() {
@@ -228,6 +232,137 @@ public class FullTypeBoundsTests {
   }
 
   @Test
+  public void validationChecksEachBoundIndependentlyOfCandidateConstruction() {
+    CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.List;
+            import org.jspecify.annotations.Nullable;
+            class Test {
+              <T> void validationLowerSatisfied(List<String> candidate, List<String> lower) {}
+              <T> void validationLowerViolated(List<String> candidate, List<@Nullable String> lower) {}
+              <T> void validationLowerUnknown(List<String> candidate, List<?> lower) {}
+              <T> void validationUpperSatisfied(List<String> candidate, List<String> upper) {}
+              <T> void validationUpperViolated(List<String> candidate, List<@Nullable String> upper) {}
+              <T> void validationUpperUnknown(List<String> candidate, List upper) {}
+              <T extends List<String>> void validationDeclaredSatisfied(List<String> candidate) {}
+              <T extends List<String>> void validationDeclaredViolated(List<@Nullable String> candidate) {}
+              <T extends List<?>> void validationDeclaredUnknown(List candidate) {}
+              <T> void validationLowerUpperConflict(List candidate,
+                  List<String> lower, List<@Nullable String> upper) {}
+              <T> void validationPairwiseLaterConflict(List<String> candidate,
+                  List<?> lower_opaque, List<String> lower, List<@Nullable String> lower_conflict) {}
+              <T> void validationPairwiseSatisfied(List<String> candidate,
+                  List<String> lower, List<String> lower_other) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void multipleLowersMergeAtTheAttributedShapeAndPreserveRootNullness() {
+    CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.jspecify.annotations.Nullable;
+            class Test {
+              <T extends @Nullable Object, U extends @Nullable Object>
+                  void mergeArrayNullableRoot(String[] instantiation,
+                  String[] lower, @Nullable String @Nullable [] lower_other) {}
+              <T extends @Nullable Object, U extends @Nullable Object>
+                  void mergeArrayNonNullRoot(String[] instantiation,
+                  String[] lower, @Nullable String[] lower_other) {}
+              <T extends @Nullable Object, U extends @Nullable Object>
+                  void mergeArrayNullableRootReversed(String[] instantiation,
+                  @Nullable String @Nullable [] lower, String[] lower_other) {}
+              <T extends @Nullable Object, U extends @Nullable Object>
+                  void mergeNominalNullableRoot(List<String> instantiation,
+                  List<String> lower, @Nullable ArrayList<String> lower_other) {}
+              <T extends @Nullable Object, U extends @Nullable Object>
+                  void mergeNominalNonNullRoot(List<String> instantiation,
+                  ArrayList<String> lower, List<String> lower_other) {}
+              <T extends @Nullable Object, U extends @Nullable Object>
+                  void mergeInvariantConflictNullableRoot(List<String> instantiation,
+                  List<String> lower, @Nullable ArrayList<@Nullable String> lower_other) {}
+              <T extends @Nullable Object, U extends @Nullable Object>
+                  void mergeInvariantConflictNonNullRoot(List<String> instantiation,
+                  ArrayList<@Nullable String> lower, List<String> lower_other) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void noShapeLowerMergesRetainDiagnosticQualifiersWithoutCertification() {
+    CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.ArrayList;
+            import java.util.List;
+            import org.jspecify.annotations.Nullable;
+            class Test {
+              <T extends @Nullable Object> void fallbackArrayNullableRoot(
+                  String[] lower, @Nullable String @Nullable [] other) {}
+              <T extends @Nullable Object> void fallbackArrayNullableRootReversed(
+                  @Nullable String @Nullable [] lower, String[] other) {}
+              <T extends @Nullable Object> void fallbackArrayNonNullRoot(
+                  String[] lower, @Nullable String[] other) {}
+              <T extends @Nullable Object> void fallbackNominalNullableRoot(
+                  List<@Nullable String> lower, @Nullable ArrayList<@Nullable String> other) {}
+              <T extends @Nullable Object> void fallbackNominalNullableRootReversed(
+                  @Nullable ArrayList<@Nullable String> lower, List<@Nullable String> other) {}
+              <T extends @Nullable Object> void fallbackNominalNonNullRoot(
+                  ArrayList<String> lower, List<String> other) {}
+              <T extends @Nullable Object> void fallbackInvariantConflictNullableRoot(
+                  List<String> lower, @Nullable ArrayList<@Nullable String> other) {}
+              <T extends @Nullable Object> void fallbackInvariantConflictNonNullRoot(
+                  ArrayList<@Nullable String> lower, List<String> other) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void recursiveMergeSharedSlotsAndFingerprintReachTheirOwnGuards() {
+    CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            class Test {
+              <T> void guardOverlaidMergeReentry(String[] array) {}
+              <T> void guardSharedLowerSlotsReentry(String[] array) {}
+              <T> void guardStructuredKeyReentry(String[] array) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void recursiveStructuralObjectsReachComparisonGuards() {
+    CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            class Test {
+              static class Node<N extends Node<?>> {}
+              <T> void guardWildcardConstraints(Node<?> lower, Node<?> upper) {}
+              <T> void guardSubtype(String[] array) {}
+              <T> void guardInvariant(String[] array) {}
+              <T> void guardOverlay(String[] array) {}
+              <T> void guardLowerAtShape(String[] array) {}
+              <T> void guardCertifiedShape(String[] array) {}
+              <T> void guardContainment(String[] array) {}
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void substitutionReusesUnchangedTypes() {
     CompilationTestHelper.newInstance(BoundsChecker.class, getClass())
         .addSourceLines(
@@ -323,6 +458,18 @@ public class FullTypeBoundsTests {
                       "NullAway:HandleWildcardGenerics", "true")));
       ConstraintSolver solver = new ConstraintSolverImpl(analysis.getConfig(), state, analysis);
       String rule = tree.getName().toString();
+      if (rule.startsWith("fallback")) {
+        checkUnshapedLowerMerge(tree, method, solver, state, analysis);
+        return NO_MATCH;
+      }
+      if (rule.startsWith("validation")) {
+        checkIndependentValidation(tree, method, solver);
+        return NO_MATCH;
+      }
+      if (rule.startsWith("guard")) {
+        checkRecursiveGuard(rule, method, solver, state);
+        return NO_MATCH;
+      }
       if (rule.startsWith("reuse")) {
         checkSubstitutionReuse(method, state, analysis);
         return NO_MATCH;
@@ -584,14 +731,404 @@ public class FullTypeBoundsTests {
       } else if (name.startsWith("projection")
           || name.startsWith("invalid")
           || name.equals("invariantNominal")) {
-        assertThat(
-                solution.incompleteVariables().contains(target)
-                    || solution.inconsistentVariables().contains(target))
-            .isTrue();
+        assertThat(solution.incompleteVariables()).doesNotContain(target);
+        assertThat(solution.inconsistentVariables()).contains(target);
       } else {
         assertThat(solution.inconsistentVariables()).contains(target);
       }
       return NO_MATCH;
+    }
+
+    /**
+     * Supplies candidates directly so validation cannot pass merely because construction chose a
+     * convenient annotation source. Pairwise fixtures call the lower checker without projection.
+     */
+    private static void checkIndependentValidation(
+        MethodTree tree, Symbol.MethodSymbol method, ConstraintSolver solver) {
+      Element declaration = method.getTypeParameters().head;
+      Type candidate = method.getParameters().head.type;
+      Type fresh =
+          solver
+              .registerInferenceVariables(
+                  tree, method.getTypeParameters(), Map.of(declaration, candidate))
+              .get(declaration);
+      InferenceVariable target = new InferenceVariable(declaration, tree);
+      Set<InferenceVariable> incomplete = new LinkedHashSet<>();
+      Set<InferenceVariable> inconsistent = new LinkedHashSet<>();
+      String name = tree.getName().toString();
+      if (name.startsWith("validationPairwise")) {
+        var lowers = new java.util.ArrayList<Type>();
+        for (Symbol.VarSymbol parameter : method.getParameters().tail) {
+          lowers.add(parameter.type);
+        }
+        invokeSolver(
+            solver,
+            "validateLowerAnnotationsAtShape",
+            new Class<?>[] {InferenceVariable.class, java.util.List.class, Type.class, Set.class},
+            target,
+            lowers,
+            candidate,
+            inconsistent);
+      } else {
+        for (Symbol.VarSymbol parameter : method.getParameters().tail) {
+          if (hasRole(parameter, "lower")) {
+            solver.addSubtypeConstraint(parameter.type, fresh, false);
+          }
+          if (hasRole(parameter, "upper")) {
+            solver.addSubtypeConstraint(fresh, parameter.type, false);
+          }
+        }
+        invokeSolver(
+            solver,
+            "validateSolution",
+            new Class<?>[] {Map.class, Set.class, Set.class},
+            Map.of(target, candidate),
+            incomplete,
+            inconsistent);
+      }
+      boolean unknown = name.endsWith("Unknown") || name.equals("validationLowerUpperConflict");
+      boolean violated = name.endsWith("Violated") || name.endsWith("Conflict");
+      assertWithMessage("%s incomplete variables", name)
+          .that(incomplete)
+          .containsExactlyElementsIn(unknown ? Set.of(target) : Set.of());
+      assertWithMessage("%s inconsistent variables", name)
+          .that(inconsistent)
+          .containsExactlyElementsIn(violated ? Set.of(target) : Set.of());
+    }
+
+    /**
+     * Makes structural back-edges, not merely F-bounded symbolic leaves. Invoking the comparisons
+     * directly avoids registration/fingerprinting traversals masking which guard terminates them.
+     */
+    private static void checkRecursiveGuard(
+        String name, Symbol.MethodSymbol method, ConstraintSolver solver, VisitorState state) {
+      if (name.equals("guardWildcardConstraints")) {
+        // Node's unbounded argument resolves back to Node<?> through its formal upper bound.
+        solver.addSubtypeConstraint(
+            method.getParameters().get(0).type, method.getParameters().get(1).type, false);
+        assertThat(solver.solve().isComplete()).isTrue();
+        return;
+      }
+      Type.ArrayType template = (Type.ArrayType) method.getParameters().head.type;
+      if (name.endsWith("Reentry")) {
+        checkRecursiveReentry(name, template, solver, state);
+        return;
+      }
+      Type.ArrayType first = recursiveArray(template);
+      Type.ArrayType second = recursiveArray(template);
+      Class<?>[] pair = {Type.class, Type.class, boolean.class};
+      switch (name) {
+        case "guardSubtype" -> {
+          assertThat(
+                  invokeSolver(solver, "nullabilitySubtype", pair, first, second, false).toString())
+              .isEqualTo("UNKNOWN");
+          // Reusing the same identity pair must remain conservative on a later comparison.
+          assertThat(
+                  invokeSolver(solver, "nullabilitySubtype", pair, first, second, false).toString())
+              .isEqualTo("UNKNOWN");
+        }
+        case "guardInvariant" ->
+            assertThat(
+                    invokeSolver(solver, "sameInvariantStructure", pair, first, second, true)
+                        .toString())
+                .isEqualTo("UNKNOWN");
+        case "guardOverlay" ->
+            assertThat(
+                    invokeSolver(
+                        solver,
+                        "canOverlayBound",
+                        new Class<?>[] {Type.class, Type.class},
+                        first,
+                        second))
+                .isEqualTo(false);
+        case "guardLowerAtShape" -> {
+          Set<InferenceVariable> inconsistent = new LinkedHashSet<>();
+          invokeSolver(
+              solver,
+              "validateLowerAnnotationsAtShape",
+              new Class<?>[] {
+                InferenceVariable.class, Type.class, Type.class, Type.class, Set.class
+              },
+              new InferenceVariable(method.getTypeParameters().head, state.getPath().getLeaf()),
+              first,
+              second,
+              first,
+              inconsistent);
+          assertThat(inconsistent).isEmpty();
+        }
+        case "guardCertifiedShape" ->
+            assertThat(
+                    invokeSolver(
+                        solver,
+                        "hasSupportedJavaStructure",
+                        new Class<?>[] {Type.class, IdentityHashMap.class},
+                        first,
+                        new IdentityHashMap<Type, Boolean>()))
+                .isEqualTo(false);
+        case "guardContainment" -> {
+          Type.WildcardType actual =
+              new Type.WildcardType(
+                  state.getSymtab().objectType, BoundKind.SUPER, state.getSymtab().boundClass);
+          Type.WildcardType formal =
+              new Type.WildcardType(
+                  state.getSymtab().objectType, BoundKind.SUPER, state.getSymtab().boundClass);
+          actual.type = actual;
+          formal.type = formal;
+          assertThat(
+                  invokeSolver(
+                          solver,
+                          "typeArgumentContainment",
+                          new Class<?>[] {Type.class, Type.class},
+                          actual,
+                          formal)
+                      .toString())
+              .isEqualTo("UNKNOWN");
+        }
+        default -> throw new AssertionError(name);
+      }
+    }
+
+    /**
+     * Exercises legacy lower merging without attributed shapes. A failed invariant merge supplies
+     * only scalar diagnostic evidence; missing structure is not itself proof of inconsistency.
+     */
+    private static void checkUnshapedLowerMerge(
+        MethodTree tree,
+        Symbol.MethodSymbol method,
+        ConstraintSolver solver,
+        VisitorState state,
+        NullAway analysis) {
+      Element declaration = method.getTypeParameters().head;
+      Type fresh =
+          solver
+              .registerInferenceVariables(
+                  tree, method.getTypeParameters(), Map.of(), Set.of(declaration), Map.of())
+              .get(declaration);
+      for (Symbol.VarSymbol parameter : method.getParameters()) {
+        solver.addSubtypeConstraint(parameter.type, fresh, false);
+      }
+      String name = tree.getName().toString();
+      boolean conflict = name.startsWith("fallbackInvariantConflict");
+      boolean nullableRoot = name.contains("NullableRoot");
+      InferenceVariable target = new InferenceVariable(declaration, tree);
+      Object merged =
+          invokeSolver(solver, "structuredBound", new Class<?>[] {InferenceVariable.class}, target);
+      if (conflict) {
+        assertWithMessage("Conflicting invariant lowers in %s must not supply a merged type", name)
+            .that(merged)
+            .isNull();
+      } else {
+        assertWithMessage("Legacy lower merge in %s must retain structured evidence", name)
+            .that(merged)
+            .isInstanceOf(Type.class);
+      }
+      ConstraintSolver.Solution solution = solver.solve();
+      assertThat(solution.incompleteVariables()).containsExactly(target);
+      assertThat(solution.inconsistentVariables()).isEmpty();
+      assertThat(solution.isComplete()).isFalse();
+      assertThat(solution.isCompleteForSite(tree)).isFalse();
+      Type candidate = solution.inferredTypes().get(target);
+      assertThat(candidate).isNotNull();
+      assertWithMessage("Nullable root of unshaped candidate %s in %s", candidate, name)
+          .that(GenericsUtils.isAnnotatedAsNullable(candidate, analysis.getConfig()))
+          .isEqualTo(nullableRoot);
+      assertWithMessage("Non-null root of unshaped candidate %s in %s", candidate, name)
+          .that(GenericsUtils.isAnnotatedAsNonNull(candidate, analysis.getConfig()))
+          .isEqualTo(!nullableRoot);
+      if (conflict) {
+        assertThat(candidate).isInstanceOf(Type.TypeVar.class);
+        assertThat(candidate.tsym).isSameInstanceAs(((Symbol) declaration).type.tsym);
+      } else if (name.startsWith("fallbackArray")) {
+        assertThat(candidate).isInstanceOf(Type.ArrayType.class);
+        Type component = ((Type.ArrayType) candidate).elemtype;
+        assertWithMessage("Merged array component %s in %s", component, name)
+            .that(GenericsUtils.isAnnotatedAsNullable(component, analysis.getConfig()))
+            .isTrue();
+        assertWithMessage("Array candidate %s in %s", candidate, name)
+            .that(state.getTypes().isSameType(candidate, method.getParameters().head.type))
+            .isTrue();
+      } else {
+        assertThat(candidate.tsym.getQualifiedName().toString()).isEqualTo("java.util.List");
+        Type argument = candidate.getTypeArguments().head;
+        assertWithMessage("Merged invariant argument %s in %s", argument, name)
+            .that(GenericsUtils.isAnnotatedAsNullable(argument, analysis.getConfig()))
+            .isEqualTo(nullableRoot);
+        assertThat(GenericsUtils.isAnnotatedAsNonNull(argument, analysis.getConfig()))
+            .isEqualTo(!nullableRoot);
+      }
+    }
+
+    /**
+     * Counts live back-edge visits from empty identity collections. The merge's shape is cyclic,
+     * but its evidence is finite so overlay checking cannot terminate before the merge reentry.
+     */
+    private static void checkRecursiveReentry(
+        String name, Type.ArrayType template, ConstraintSolver solver, VisitorState state) {
+      if (name.equals("guardStructuredKeyReentry")) {
+        Type.ArrayType cycle = recursiveArray(template);
+        int[] revisits = {0};
+        IdentityHashMap<Type, Boolean> active =
+            new IdentityHashMap<>() {
+              @Override
+              public Boolean put(Type node, Boolean value) {
+                Boolean previous = super.put(node, value);
+                if (previous != null) {
+                  assertThat(node).isSameInstanceAs(cycle);
+                  revisits[0]++;
+                }
+                return previous;
+              }
+            };
+        @SuppressWarnings(
+            "UnnecessaryStringBuilder") // Mutated by the reflected fingerprint method.
+        StringBuilder key = new StringBuilder();
+        assertThat(active).isEmpty();
+        invokeSolver(
+            solver,
+            "appendStructuredTypeKey",
+            new Class<?>[] {Type.class, StringBuilder.class, IdentityHashMap.class},
+            cycle,
+            key,
+            active);
+        assertThat(revisits[0]).isEqualTo(1);
+        assertThat(key.toString()).contains("array(");
+        assertThat(key.toString()).contains("cycle@");
+        assertThat(active).isEmpty();
+        return;
+      }
+      Class<?> varianceClass = nestedSolverType("LowerVariance");
+      Object covariance =
+          java.util.Arrays.stream(varianceClass.getEnumConstants())
+              .filter(value -> ((Enum<?>) value).name().equals("COVARIANT"))
+              .findFirst()
+              .orElseThrow();
+      if (name.equals("guardSharedLowerSlotsReentry")) {
+        Type.ArrayType first = recursiveArray(template);
+        Type.ArrayType second = recursiveArray(template);
+        int[] hits = observePairGuard(solver, "shared-lower-slots-COVARIANT", first, first);
+        invokeSolver(
+            solver,
+            "constrainSharedLowerSlots",
+            new Class<?>[] {java.util.List.class, Type.class, varianceClass},
+            java.util.List.of(first, second),
+            first,
+            covariance);
+        assertThat(hits[0]).isEqualTo(1);
+        return;
+      }
+      Type.ArrayType first = new Type.ArrayType(template.elemtype, template.tsym);
+      Type.ArrayType second = new Type.ArrayType(template.elemtype, template.tsym);
+      Type.IntersectionClassType shape =
+          state
+              .getTypes()
+              .makeIntersectionType(
+                  com.sun.tools.javac.util.List.of(
+                      state.getSymtab().objectType, state.getSymtab().serializableType));
+      shape.supertype_field = shape;
+      shape.interfaces_field = com.sun.tools.javac.util.List.nil();
+      assertThat(shape.getComponents().head).isSameInstanceAs(shape);
+      assertThat(
+              invokeSolver(
+                  solver,
+                  "canOverlayBound",
+                  new Class<?>[] {Type.class, Type.class},
+                  first,
+                  second))
+          .isEqualTo(true);
+      Class<?> slotClass = nestedSolverType("LowerSlot");
+      Object slot;
+      try {
+        var constructor =
+            slotClass.getDeclaredConstructor(
+                Type.class, Type.class, Type.class, varianceClass, boolean.class);
+        constructor.setAccessible(true);
+        slot = constructor.newInstance(first, second, shape, covariance, false);
+      } catch (ReflectiveOperationException failure) {
+        throw new LinkageError("Cannot construct recursive lower slot", failure);
+      }
+      int[] hits = observePairGuard(solver, "overlaid-merge-COVARIANT", first, second);
+      assertThat(invokeSolver(solver, "mergeOverlaidSlot", new Class<?>[] {slotClass}, slot))
+          .isNull();
+      assertThat(hits[0]).isEqualTo(1);
+    }
+
+    /** Finds a private solver record or enum without changing production visibility. */
+    private static Class<?> nestedSolverType(String name) {
+      return java.util.Arrays.stream(ConstraintSolverImpl.class.getDeclaredClasses())
+          .filter(type -> type.getSimpleName().equals(name))
+          .findFirst()
+          .orElseThrow(() -> new LinkageError("Missing solver type " + name));
+    }
+
+    /** Installs an empty identity set that counts rejection of the actual recursive pair. */
+    private static int[] observePairGuard(
+        ConstraintSolver solver, String mode, Type first, Type second) {
+      int[] hits = {0};
+      IdentityHashMap<Type, Boolean> members =
+          new IdentityHashMap<>() {
+            @Override
+            public Boolean put(Type node, Boolean value) {
+              assertThat(node).isSameInstanceAs(second);
+              Boolean previous = super.put(node, value);
+              if (previous != null) {
+                hits[0]++;
+              }
+              return previous;
+            }
+          };
+      Set<Type> seconds = java.util.Collections.newSetFromMap(members);
+      assertThat(seconds).isEmpty();
+      IdentityHashMap<Type, Set<Type>> pairs = new IdentityHashMap<>();
+      pairs.put(first, seconds);
+      try {
+        var field = ConstraintSolverImpl.class.getDeclaredField("activeBoundComparisons");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, IdentityHashMap<Type, Set<Type>>> modes =
+            (Map<String, IdentityHashMap<Type, Set<Type>>>) field.get(solver);
+        assertThat(modes).doesNotContainKey(mode);
+        modes.put(mode, pairs);
+      } catch (ReflectiveOperationException failure) {
+        throw new LinkageError("Cannot observe recursive comparison " + mode, failure);
+      }
+      return hits;
+    }
+
+    /** Keeps javac's error precheck finite while leaving the solver's structural cycle intact. */
+    private static Type.ArrayType recursiveArray(Type.ArrayType template) {
+      Type.ArrayType array =
+          new Type.ArrayType(template.elemtype, template.tsym) {
+            @Override
+            public boolean isErroneous() {
+              return false;
+            }
+          };
+      array.elemtype = array;
+      return array;
+    }
+
+    /** Invokes an internal proof step without changing production visibility just for tests. */
+    private static Object invokeSolver(
+        ConstraintSolver solver, String name, Class<?>[] parameters, Object... arguments) {
+      try {
+        var method = ConstraintSolverImpl.class.getDeclaredMethod(name, parameters);
+        method.setAccessible(true);
+        Object result = method.invoke(solver, arguments);
+        var activeComparisons =
+            ConstraintSolverImpl.class.getDeclaredField("activeBoundComparisons");
+        activeComparisons.setAccessible(true);
+        assertWithMessage("Active comparisons after %s", name)
+            .that((Map<?, ?>) activeComparisons.get(solver))
+            .isEmpty();
+        return result;
+      } catch (InvocationTargetException failure) {
+        if (failure.getCause() instanceof Error error) {
+          throw error;
+        }
+        throw new AssertionError("Solver step " + name + " failed", failure.getCause());
+      } catch (ReflectiveOperationException failure) {
+        throw new LinkageError("Cannot invoke solver step " + name, failure);
+      }
     }
 
     /** Checks substitution reuse, rebuilding, and metadata for arrays and enclosing types. */
@@ -747,7 +1284,29 @@ public class FullTypeBoundsTests {
       Type inferred = result.inferredTypes().get(target);
       assertThat(inferred).isNotNull();
       String name = tree.getName().toString();
-      if (name.startsWith("capturedInstantiation")
+      if (name.startsWith("merge")) {
+        boolean conflict = name.startsWith("mergeInvariantConflict");
+        assertThat(result.incompleteVariables().contains(target)).isEqualTo(conflict);
+        assertThat(result.inconsistentVariables().contains(target)).isEqualTo(conflict);
+        assertWithMessage("Nullable root of merged type %s in %s", inferred, name)
+            .that(GenericsUtils.isAnnotatedAsNullable(inferred, analysis.getConfig()))
+            .isEqualTo(name.contains("NullableRoot"));
+        assertWithMessage("Non-null root of merged type %s in %s", inferred, name)
+            .that(GenericsUtils.isAnnotatedAsNonNull(inferred, analysis.getConfig()))
+            .isEqualTo(!name.contains("NullableRoot"));
+        assertWithMessage("Merged type %s must match attributed shape %s", inferred, shape)
+            .that(state.getTypes().isSameType(inferred, shape))
+            .isTrue();
+        if (inferred instanceof Type.ArrayType array) {
+          assertThat(GenericsUtils.isAnnotatedAsNullable(array.elemtype, analysis.getConfig()))
+              .isTrue();
+        } else if (!conflict) {
+          assertThat(
+                  GenericsUtils.isAnnotatedAsNullable(
+                      inferred.getTypeArguments().head, analysis.getConfig()))
+              .isFalse();
+        }
+      } else if (name.startsWith("capturedInstantiation")
           || name.startsWith("rawInstantiation")
           || name.startsWith("erroneousInstantiation")) {
         assertThat(result.incompleteVariables()).contains(target);
@@ -757,10 +1316,9 @@ public class FullTypeBoundsTests {
       } else if (name.startsWith("properInstantiationWith")
           && !name.endsWith("WildcardUpper")
           && !name.endsWith("WildcardEnclosingUpper")) {
-        assertThat(
-                result.incompleteVariables().contains(target)
-                    || result.inconsistentVariables().contains(target))
-            .isTrue();
+        boolean erroneous = name.contains("Erroneous");
+        assertThat(result.incompleteVariables().contains(target)).isEqualTo(!erroneous);
+        assertThat(result.inconsistentVariables().contains(target)).isEqualTo(erroneous);
       } else {
         assertThat(result.inconsistentVariables()).doesNotContain(target);
         assertWithMessage("Inferred type %s must match shape %s", inferred, shape)

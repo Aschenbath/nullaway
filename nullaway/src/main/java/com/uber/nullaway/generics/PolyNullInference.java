@@ -8,7 +8,6 @@ import com.google.errorprone.VisitorState;
 import com.google.errorprone.suppliers.Supplier;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.Tree;
-import com.sun.tools.javac.code.BoundKind;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.util.ListBuffer;
@@ -23,7 +22,6 @@ import com.uber.nullaway.Nullness;
 import com.uber.nullaway.handlers.Handler;
 import com.uber.nullaway.librarymodel.NestedTypePathUpdater;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -34,7 +32,11 @@ import javax.lang.model.element.Element;
 import javax.lang.model.type.NullType;
 import org.jspecify.annotations.Nullable;
 
-/** Constructs and applies polymorphic-nullness constraints for modeled method locations. */
+/**
+ * Infers linked nullness at modeled method locations without equating their Java types. A PolyNull
+ * projection freshens qualifier occurrences into ordinary variables at javac's nominal positions;
+ * it is not JLS type projection and never supplies a new Java shape.
+ */
 final class PolyNullInference {
 
   private static final Supplier<Name> POLY_NULL_VARIABLE_NAME =
@@ -113,7 +115,10 @@ final class PolyNullInference {
     return nullnessByInvocation;
   }
 
-  /** Resolves the shared PolyNull variable for one invocation. */
+  /**
+   * Returns the invocation's qualifier, or null if its candidate is absent, incomplete, or
+   * inconsistent.
+   */
   static @Nullable Nullness resolveContext(
       MethodInvocationTree invocationTree,
       PolyNullInferenceContext inferenceContext,
@@ -307,12 +312,7 @@ final class PolyNullInference {
     }
   }
 
-  /**
-   * Keeps PolyNull's qualifier-only edges out of the full solver's nominal structural graph. A
-   * modeled String and Integer can share nullness without sharing a Java type. Ordinary constraints
-   * still go through the full solver, and top-level nullness is imposed on each variable's own
-   * type, preserving its shape, declaration checks, provenance, and certification.
-   */
+  /** Shares structural reduction with the delegate while keeping qualifier-only edges separate. */
   static final class Solver implements ConstraintSolver {
     private final ConstraintSolver delegate;
     private final VisitorState state;
@@ -325,9 +325,7 @@ final class PolyNullInference {
     private final Set<Element> polySymbols = new LinkedHashSet<>();
     private final java.util.List<ScalarConstraint> scalarConstraints = new ArrayList<>();
     private final Map<InferenceVariable, Nullness> forced = new LinkedHashMap<>();
-    private final Set<InferenceVariable> foreignInputs = new LinkedHashSet<>();
-    private final Set<Tree> foreignSites = new LinkedHashSet<>();
-    private final Set<InferenceVariable> opaqueVariables = new LinkedHashSet<>();
+    private final Set<InferenceVariable> incompleteVariables = new LinkedHashSet<>();
 
     private record ScalarConstraint(Type subtype, Type supertype) {}
 
@@ -398,63 +396,6 @@ final class PolyNullInference {
       return delegate.hasDeferredFailure();
     }
 
-    @Override
-    public Set<Element> inferenceVariableSymbols() {
-      return delegate.inferenceVariableSymbols();
-    }
-
-    @Override
-    public void registerExternalInferenceSymbols(Set<? extends Element> symbols) {
-      delegate.registerExternalInferenceSymbols(symbols);
-    }
-
-    /** Includes foreign dependencies transported through qualifier-only edges. */
-    @Override
-    public boolean hasExternalInputDependency(Type type) {
-      if (delegate.hasExternalInputDependency(type)) {
-        return true;
-      }
-      Set<Element> dependent = new LinkedHashSet<>();
-      InputDependencies dependencies = inputDependencies();
-      variables.forEach(
-          (symbol, variable) -> {
-            if (dependencies.variables().contains(variable)) {
-              dependent.add(symbol);
-            }
-          });
-      for (Element symbol : dependent) {
-        TypeVarWithSymbolCollector collector = new TypeVarWithSymbolCollector(symbol);
-        type.accept(collector, null);
-        if (!collector.getMatches().isEmpty()) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    /** Retains fixed-site foreign inputs as well as variable-level qualifier dependencies. */
-    @Override
-    public void recordInferenceSiteInput(Tree site, Type type) {
-      delegate.recordInferenceSiteInput(site, type);
-      if (hasExternalInputDependency(type)) {
-        foreignSites.add(site);
-      }
-    }
-
-    /**
-     * Combines the delegate's external-input dependencies with those carried by qualifier links.
-     */
-    @Override
-    public InputDependencies inputDependencies() {
-      InputDependencies inputs = delegate.inputDependencies();
-      Set<InferenceVariable> dependent = new LinkedHashSet<>(inputs.variables());
-      dependent.addAll(foreignInputs);
-      propagateStatus(dependent);
-      Set<Tree> sites = new LinkedHashSet<>(inputs.sites());
-      sites.addAll(foreignSites);
-      return new InputDependencies(dependent, sites);
-    }
-
     /** Distinguishes established qualifier facts from symbolic attributed candidates. */
     @Override
     public @Nullable Nullness knownNullness(InferenceVariable variable) {
@@ -462,139 +403,76 @@ final class PolyNullInference {
       return value == null ? delegate.knownNullness(variable) : value;
     }
 
+    /** Composes qualifier leaves with any outer handler while sharing nominal reduction. */
     @Override
-    public void addSubtypeConstraint(Type subtype, Type supertype, boolean localVariableType) {
-      reduce(subtype, supertype, localVariableType, new IdentityHashMap<>());
+    public void addSubtypeConstraint(
+        Type subtype,
+        Type supertype,
+        boolean localVariableType,
+        QualifierConstraintHandler qualifierHandler) {
+      delegate.addSubtypeConstraint(
+          subtype,
+          supertype,
+          localVariableType,
+          (sub, sup, local) ->
+              handleQualifierConstraint(sub, sup, local)
+                  || qualifierHandler.handle(sub, sup, local));
+    }
+
+    /** Finds owned modeled qualifiers in one cycle-safe scan. */
+    private boolean containsPoly(Type type) {
+      return !polySymbols.isEmpty()
+          && TypeVarWithSymbolCollector.containsAny(type, polySymbols::contains);
     }
 
     /**
-     * Finds a modeled qualifier occurrence without treating its bound as a nominal substitution.
+     * Consumes qualifier leaves and shape-backed ordinary-variable relations. Fixed variables fall
+     * through to the shared visitor so their bounds can expose nested qualifier constraints.
      */
-    private boolean containsPoly(Type type) {
-      if (polySymbols.isEmpty()) {
+    private boolean handleQualifierConstraint(Type subtype, Type supertype, boolean local) {
+      if (!containsPoly(subtype) && !containsPoly(supertype)) {
         return false;
       }
-      for (Element symbol : polySymbols) {
-        TypeVarWithSymbolCollector collector = new TypeVarWithSymbolCollector(symbol);
-        type.accept(collector, null);
-        if (!collector.getMatches().isEmpty()) {
-          return true;
+      if ((subtype instanceof Type.TypeVar && polySymbols.contains(subtype.asElement()))
+          || (supertype instanceof Type.TypeVar && polySymbols.contains(supertype.asElement()))) {
+        if (!local) {
+          scalarConstraints.add(new ScalarConstraint(subtype, supertype));
+          propagateScalars(null);
         }
+        return true;
       }
-      return false;
+      if (subtype instanceof Type.TypeVar && variables.containsKey(subtype.asElement())) {
+        if (shapes.containsKey(subtype.asElement())) {
+          projectConstraint(subtype, supertype, local, true);
+        } else {
+          markIncomplete(subtype, supertype);
+        }
+        return true;
+      }
+      if (supertype instanceof Type.TypeVar && variables.containsKey(supertype.asElement())) {
+        if (shapes.containsKey(supertype.asElement())) {
+          projectConstraint(supertype, subtype, local, false);
+        } else {
+          markIncomplete(subtype, supertype);
+        }
+        return true;
+      }
+      if (subtype instanceof Type.TypeVar
+          && !(subtype instanceof Type.CapturedType)
+          && (supertype instanceof Type.ClassType || supertype instanceof Type.ArrayType)) {
+        return false;
+      }
+      markIncomplete(subtype, supertype);
+      return true;
     }
 
-    /**
-     * Reduces only relations containing PolyNull; all other relations retain full solver semantics.
-     */
-    private void reduce(
-        Type subtype, Type supertype, boolean local, IdentityHashMap<Type, Set<Type>> active) {
-      if (!containsPoly(subtype) && !containsPoly(supertype)) {
-        delegate.addSubtypeConstraint(subtype, supertype, local);
-        return;
-      }
-      Set<Type> targets =
-          active.computeIfAbsent(
-              subtype, unused -> Collections.newSetFromMap(new IdentityHashMap<>()));
-      if (!targets.add(supertype)) {
-        return;
-      }
-      try {
-        if (((subtype instanceof Type.TypeVar && polySymbols.contains(subtype.asElement()))
-                || (supertype instanceof Type.TypeVar
-                    && polySymbols.contains(supertype.asElement())))
-            && !(config.handleWildcardGenerics()
-                && (supertype instanceof Type.WildcardType
-                    || GenericsUtils.asWildcard(subtype) != null))) {
-          if (!local) {
-            scalarConstraints.add(new ScalarConstraint(subtype, supertype));
-            InferenceVariable lower = variableForUse(subtype);
-            InferenceVariable upper = variableForUse(supertype);
-            if (delegate.hasExternalInputDependency(subtype)
-                || delegate.hasExternalInputDependency(supertype)) {
-              if (lower != null) {
-                foreignInputs.add(lower);
-              }
-              if (upper != null) {
-                foreignInputs.add(upper);
-              }
-            }
-            propagateScalars(null);
-          }
-          return;
+    /** Retains incomplete status for every owned variable in an unavailable qualifier shape. */
+    private void markIncomplete(Type... types) {
+      for (Type type : types) {
+        for (Type.TypeVar occurrence :
+            TypeVarWithSymbolCollector.collectMatching(type, variables::containsKey)) {
+          incompleteVariables.add(Objects.requireNonNull(variables.get(occurrence.asElement())));
         }
-        if (config.handleWildcardGenerics() && supertype instanceof Type.WildcardType wildcard) {
-          if (wildcard.kind == BoundKind.SUPER) {
-            Type actual = GenericsUtils.asWildcard(subtype);
-            if (actual instanceof Type.WildcardType actualWildcard) {
-              if (actualWildcard.kind == BoundKind.SUPER) {
-                reduce(wildcard.type, actualWildcard.type, false, active);
-              }
-            } else {
-              reduce(wildcard.type, subtype, false, active);
-            }
-          } else {
-            reduce(
-                GenericsUtils.effectiveWildcardUpperBound(subtype, state, config, handler),
-                GenericsUtils.wildcardUpperBound(wildcard, state, config, handler),
-                false,
-                active);
-          }
-        } else if (config.handleWildcardGenerics() && GenericsUtils.asWildcard(subtype) != null) {
-          Type.WildcardType wildcard = Objects.requireNonNull(GenericsUtils.asWildcard(subtype));
-          reduce(
-              wildcard.kind == BoundKind.SUPER
-                  ? wildcard.type
-                  : GenericsUtils.wildcardUpperBound(wildcard, state, config, handler),
-              supertype,
-              false,
-              active);
-        } else if (subtype instanceof Type.TypeVar && shapes.containsKey(subtype.asElement())) {
-          projectConstraint(subtype, supertype, local, true);
-        } else if (supertype instanceof Type.TypeVar && shapes.containsKey(supertype.asElement())) {
-          projectConstraint(supertype, subtype, local, false);
-        } else if (subtype instanceof Type.ArrayType lower
-            && supertype instanceof Type.ArrayType upper) {
-          reduce(lower.elemtype, upper.elemtype, false, active);
-        } else if (subtype instanceof Type.ClassType && supertype instanceof Type.ClassType upper) {
-          Type aligned =
-              TypeSubstitutionUtils.asSuper(
-                  state.getTypes(), subtype, (Symbol.ClassSymbol) upper.tsym, config);
-          if (aligned == null || aligned.isRaw() || upper.isRaw()) {
-            return;
-          }
-          java.util.List<Type> lowerArguments = aligned.getTypeArguments();
-          java.util.List<Type> upperArguments = upper.getTypeArguments();
-          for (int i = 0; i < lowerArguments.size() && i < upperArguments.size(); i++) {
-            Type lower = lowerArguments.get(i);
-            Type higher = upperArguments.get(i);
-            reduce(lower, higher, false, active);
-            if (!config.handleWildcardGenerics()
-                || (!(higher instanceof Type.WildcardType)
-                    && GenericsUtils.asWildcard(lower) == null)) {
-              reduce(higher, lower, false, active);
-            }
-          }
-          if (aligned.getEnclosingType() instanceof Type.ClassType enclosing
-              && upper.getEnclosingType() instanceof Type.ClassType upperEnclosing
-              && !enclosing.isRaw()
-              && !upperEnclosing.isRaw()) {
-            reduce(enclosing, upperEnclosing, false, active);
-          }
-        } else {
-          // An unavailable Java shape cannot certify the corresponding qualifier projection.
-          for (Element symbol : variables.keySet()) {
-            TypeVarWithSymbolCollector lower = new TypeVarWithSymbolCollector(symbol);
-            subtype.accept(lower, null);
-            TypeVarWithSymbolCollector upper = new TypeVarWithSymbolCollector(symbol);
-            supertype.accept(upper, null);
-            if (!lower.getMatches().isEmpty() || !upper.getMatches().isEmpty()) {
-              opaqueVariables.add(Objects.requireNonNull(variables.get(symbol)));
-            }
-          }
-        }
-      } finally {
-        targets.remove(supertype);
       }
     }
 
@@ -611,13 +489,10 @@ final class PolyNullInference {
           projectQualifiers(
               modeledType, Objects.requireNonNull(shapes.get(variableType.asElement())), variable);
       if (projected == null) {
-        opaqueVariables.add(variable);
-        for (Element symbol : polySymbols) {
-          TypeVarWithSymbolCollector collector = new TypeVarWithSymbolCollector(symbol);
-          modeledType.accept(collector, null);
-          if (!collector.getMatches().isEmpty()) {
-            opaqueVariables.add(Objects.requireNonNull(variables.get(symbol)));
-          }
+        incompleteVariables.add(variable);
+        for (Type.TypeVar occurrence :
+            TypeVarWithSymbolCollector.collectMatching(modeledType, polySymbols::contains)) {
+          incompleteVariables.add(Objects.requireNonNull(variables.get(occurrence.asElement())));
         }
         return;
       }
@@ -627,8 +502,8 @@ final class PolyNullInference {
 
     /**
      * Replaces only modeled qualifier occurrences with fresh ordinary variables at the recovered
-     * nominal positions. The recovered annotations are passed solely as javac instantiations, so
-     * the full solver projects actual bounds rather than treating these annotations as evidence.
+     * nominal positions. Recovered annotations supply Java shapes only; actual bounds supply
+     * nullness evidence.
      */
     private @Nullable Type projectQualifiers(
         Type modeled, Type shape, InferenceVariable projectionOwner) {
@@ -722,7 +597,9 @@ final class PolyNullInference {
               owner.typeVariable(), failure.isCausedByNonNullUpperBound(), owner.site());
     }
 
-    /** Adds a Java subtype constraint, attributing projection failures to the modeled call. */
+    /**
+     * Adds a nominal relation; solve attributes deferred projection failures to the modeled call.
+     */
     private void addNominalConstraint(Type lower, Type upper, boolean local) {
       try {
         delegate.addSubtypeConstraint(lower, upper, local);
@@ -841,7 +718,7 @@ final class PolyNullInference {
         propagateScalars(solution);
       } while (forced.size() != previous);
       Set<InferenceVariable> incomplete = new LinkedHashSet<>(solution.incompleteVariables());
-      incomplete.addAll(opaqueVariables);
+      incomplete.addAll(incompleteVariables);
       // A symbolic type's root annotation need not be nullness established by constraints.
       for (ScalarConstraint constraint : scalarConstraints) {
         InferenceVariable lower = variableForUse(constraint.subtype());
@@ -856,7 +733,7 @@ final class PolyNullInference {
       Set<InferenceVariable> inconsistent = new LinkedHashSet<>(solution.inconsistentVariables());
       propagateStatus(incomplete);
       propagateStatus(inconsistent);
-      return new Solution(solution.inferredTypes(), incomplete, inconsistent, inputDependencies());
+      return new Solution(solution.inferredTypes(), incomplete, inconsistent);
     }
   }
 

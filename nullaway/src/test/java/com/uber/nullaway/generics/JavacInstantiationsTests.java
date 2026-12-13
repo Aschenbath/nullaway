@@ -56,7 +56,7 @@ public class JavacInstantiationsTests {
             "missingArrayInstantiation",
             "missingClassInstantiation",
             "wildcardKindConflict",
-            "wildcardConcreteConflict",
+            "wildcardConcreteAttributionAccepted",
             "wildcardFixedAttribution",
             "errorAttribution",
             "rejectSelf",
@@ -287,7 +287,7 @@ public class JavacInstantiationsTests {
           attributed = executable(state, List.of(string, string), object, List.of());
           rejected = true;
         }
-        case "wildcardKindConflict", "wildcardConcreteConflict" -> {
+        case "wildcardKindConflict", "wildcardConcreteAttributionAccepted" -> {
           declaration = executable(state, List.of(variable, wildcard), object, List.of());
           Type second =
               tree.getName().contentEquals("wildcardKindConflict")

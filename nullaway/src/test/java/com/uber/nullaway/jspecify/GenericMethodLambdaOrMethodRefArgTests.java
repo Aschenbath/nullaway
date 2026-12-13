@@ -226,7 +226,7 @@ public class GenericMethodLambdaOrMethodRefArgTests extends NullAwayTestsBase {
                 acceptsNull(InlineBound::forward);
               }
               static void nonNullConsumer() {
-                // TODO (#2199): Expect a diagnostic when inference enforces T extends U.
+                // BUG: Diagnostic contains: inference failure
                 rejectsNull(InlineBound::forward);
               }
             }

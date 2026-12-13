@@ -56,8 +56,8 @@ public final class NestedTypePathUpdater extends Types.MapVisitor<Integer> {
   }
 
   /**
-   * Replaces a modeled location unless it is a type variable whose nominal declaration contract
-   * must still participate in generic inference.
+   * Replaces the type at {@code typePath}, except type variables (including captures), whose
+   * declaration bounds must still participate in inference.
    */
   public static Type replaceConcreteType(
       Type type, ImmutableList<NestedAnnotationInfo.TypePathEntry> typePath, Type replacement) {
