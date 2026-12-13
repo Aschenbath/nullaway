@@ -190,7 +190,9 @@ public interface Config {
   boolean assertsEnabled();
 
   /**
-   * Checks if acknowledging restrictive annotations is enabled.
+   * Checks if acknowledging restrictive annotations is enabled. If in JSpecify mode (i.e., if
+   * {@link #isJSpecifyMode()} returns true), this method returns true, as JSpecify requires
+   * acknowledging restrictive annotations.
    *
    * @return true if the null checker should acknowledge stricter nullability annotations whenever
    *     they are available in unannotated code, defaulting to optimistic defaults only when
