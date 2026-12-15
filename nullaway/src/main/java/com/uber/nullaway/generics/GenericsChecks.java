@@ -10,6 +10,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Verify;
 import com.google.common.collect.ImmutableSet;
 import com.google.errorprone.VisitorState;
+import com.google.errorprone.suppliers.Supplier;
 import com.google.errorprone.suppliers.Suppliers;
 import com.google.errorprone.util.ASTHelpers;
 import com.sun.source.tree.AnnotatedTypeTree;
@@ -3219,8 +3220,9 @@ public final class GenericsChecks {
    * @param overriddenMethodType type of the overridden method after member-type substitution and
    *     application of library models
    * @param state the visitor state
+   * @return whether the comparison reported an incompatible component
    */
-  public void checkTypeParameterNullnessForMethodOverriding(
+  public boolean checkTypeParameterNullnessForMethodOverriding(
       MethodTree tree,
       Symbol.MethodSymbol overridingMethod,
       Symbol.MethodSymbol overriddenMethod,
@@ -3232,14 +3234,16 @@ public final class GenericsChecks {
     CheckIdenticalNullabilityVisitor visitor =
         new CheckIdenticalNullabilityVisitor(
             state, this, config, handler, overrideSupertypePreparer(state));
-    checkTypeParameterNullnessForOverridingMethodReturnType(
-        tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
-    checkTypeParameterNullnessForOverridingMethodParameterType(
-        tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
-    if (!overriddenMethodUnannotated) {
-      checkMethodTypeVariableUpperBoundNullnessForOverriding(
-          tree, overridingMethod, overriddenMethod, overriddenMethodType, state);
-    }
+    boolean mismatch =
+        checkTypeParameterNullnessForOverridingMethodReturnType(
+            tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
+    mismatch |=
+        checkTypeParameterNullnessForOverridingMethodParameterType(
+            tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
+    return (!overriddenMethodUnannotated
+            && checkMethodTypeVariableUpperBoundNullnessForOverriding(
+                tree, overridingMethod, overriddenMethod, overriddenMethodType, state))
+        || mismatch;
   }
 
   /**
@@ -3291,8 +3295,15 @@ public final class GenericsChecks {
     }
   }
 
+  /** Identifies a hierarchy query shared by overrides from the same pair of classes. */
+  private record OverrideOwners(Symbol.ClassSymbol overriding, Symbol.ClassSymbol overridden) {}
+
+  private static final Supplier<Map<OverrideOwners, List<Type>>> OVERRIDE_OWNER_TYPES =
+      VisitorState.memoize(state -> new HashMap<>());
+
   /**
-   * Returns the overridden method type in the overriding class context with library models applied.
+   * Returns the overridden method types for distinct inherited parameterizations with library
+   * models applied.
    *
    * <p>Marks unspecified nested types in unmarked method signatures and unmarked supertype clauses
    * before substitution. Library models can then supply nullness at the modeled positions.
@@ -3303,24 +3314,56 @@ public final class GenericsChecks {
    * @param overridingMethod symbol of the overriding method
    * @param overriddenMethod symbol of the overridden method
    * @param state visitor state
-   * @return the substituted, modeled overridden method type
+   * @return the substituted, modeled overridden method types
    */
-  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
-  public Type getModeledOverriddenMethodType(
+  public List<Type> getModeledOverriddenMethodTypes(
       Symbol.MethodSymbol overridingMethod,
       Symbol.MethodSymbol overriddenMethod,
       VisitorState state) {
-    Type typeForSymbol = getTypeForSymbol(overridingMethod.owner, state);
+    var prepareSupertype = overrideSupertypePreparer(state);
+    List<Type> ownerTypes =
+        OVERRIDE_OWNER_TYPES
+            .get(state)
+            .computeIfAbsent(
+                new OverrideOwners(
+                    (Symbol.ClassSymbol) overridingMethod.owner,
+                    (Symbol.ClassSymbol) overriddenMethod.owner),
+                owners -> {
+                  Type site = getTypeForSymbol(owners.overriding(), state);
+                  if (site == null) {
+                    site = owners.overriding().type;
+                  }
+                  List<Type> views =
+                      ClassDeclarationNullnessAnnotUtils.getDistinctAnnotatedSupertypes(
+                          (Type.ClassType) site,
+                          owners.overridden(),
+                          state.getTypes(),
+                          config,
+                          prepareSupertype);
+                  return views.isEmpty() ? List.of(site) : views;
+                });
     Type declarationType =
         UnspecifiedNullness.prepareMethodType(overriddenMethod, state, config, handler);
-    Type substitutedMethodType =
-        TypeSubstitutionUtils.memberType(
-            state.getTypes(),
-            typeForSymbol != null ? typeForSymbol : overridingMethod.owner.type,
-            overriddenMethod,
-            declarationType,
-            config,
-            overrideSupertypePreparer(state));
+    return ownerTypes.stream()
+        .map(
+            ownerType ->
+                applyOverrideMethodModel(
+                    overriddenMethod,
+                    TypeSubstitutionUtils.memberType(
+                        state.getTypes(),
+                        ownerType,
+                        overriddenMethod,
+                        declarationType,
+                        config,
+                        prepareSupertype),
+                    state))
+        .toList();
+  }
+
+  /** Applies a method model while preserving the substituted method type variables. */
+  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
+  private Type applyOverrideMethodModel(
+      Symbol.MethodSymbol overriddenMethod, Type substitutedMethodType, VisitorState state) {
     Type.MethodType methodType = substitutedMethodType.asMethodType();
     Type.MethodType modeledMethodType =
         handler.onOverrideMethodType(overriddenMethod, methodType, state, null);
@@ -3367,7 +3410,7 @@ public final class GenericsChecks {
    *     overriding class context
    * @param state the visitor state
    */
-  private void checkMethodTypeVariableUpperBoundNullnessForOverriding(
+  private boolean checkMethodTypeVariableUpperBoundNullnessForOverriding(
       MethodTree tree,
       Symbol.MethodSymbol overridingMethod,
       Symbol.MethodSymbol overriddenMethod,
@@ -3375,16 +3418,17 @@ public final class GenericsChecks {
       VisitorState state) {
     // Generic methods are Type.ForAll; non-generic overridden methods have no method type vars.
     if (!(overriddenMethodType instanceof Type.ForAll forAll)) {
-      return;
+      return false;
     }
     com.sun.tools.javac.util.List<Type> overriddenTypeVars = forAll.tvars;
     List<Symbol.TypeVariableSymbol> overridingTypeParams = overridingMethod.getTypeParameters();
     // If counts differ, javac would not treat this as a valid override; leave that to the
     // compiler.
     if (overridingTypeParams.size() != overriddenTypeVars.size()) {
-      return;
+      return false;
     }
     List<? extends Tree> typeParameterTrees = tree.getTypeParameters();
+    boolean mismatch = false;
     for (int i = 0; i < overridingTypeParams.size(); i++) {
       Symbol.TypeVariableSymbol overridingTv = overridingTypeParams.get(i);
       // ForAll.tvars are method type variables after member-type substitution.
@@ -3395,6 +3439,7 @@ public final class GenericsChecks {
           substitutedMethodTypeVarUpperBoundIsNullable(
               overriddenTypeVar, overriddenMethod, i, state);
       if (overridingNullable != overriddenNullable) {
+        mismatch = true;
         reportMismatchedMethodTypeVariableBoundError(
             typeParameterTrees.get(i),
             overridingTv,
@@ -3404,15 +3449,16 @@ public final class GenericsChecks {
             state);
       }
     }
+    return mismatch;
   }
 
   /**
    * Returns whether the upper bound of a method type variable, viewed after member-type
    * substitution in the overriding class, should be treated as nullable.
    *
-   * <p>Prefers annotations / nullability of the substituted bound so enclosing-class type variables
-   * are accounted for. Falls back to library models for the original type variable index when
-   * present.
+   * <p>Uses the explicit operator of the declared bound when it supplies one, and otherwise
+   * inspects the substituted bound so arguments to enclosing-class type variables are accounted
+   * for. Library models can supply the bound's nullness by type variable index.
    *
    * @param substitutedTypeVar type variable from the overridden method type after substitution
    * @param overriddenMethod symbol of the overridden method (for library models)
@@ -3427,21 +3473,8 @@ public final class GenericsChecks {
     if (handler.onOverrideMethodTypeVariableUpperBound(overriddenMethod, typeVarIndex, state)) {
       return true;
     }
-    Type upperBound = substitutedTypeVar.getUpperBound();
-    if (GenericsUtils.isAnnotatedAsNullable(upperBound, config)) {
-      return true;
-    }
-    if (GenericsUtils.isAnnotatedAsNonNull(upperBound, config)) {
-      return false;
-    }
-    // Member-type substitution (asMemberOf) can strip type-use @Nullable from a concrete method
-    // type-variable bound while leaving the bound type itself (e.g. Object). Example that needs
-    // this fallback:
-    //   interface Foo { <T extends @Nullable Object> void bar(T arg); }
-    //   class Baz implements Foo { public <T extends @Nullable Object> void bar(T arg) {} }
-    // After substitution the bound may look like plain Object with no annotation mirrors; without
-    // consulting the original declaration we would treat the overridden bound as non-null and
-    // false-positive on a matching @Nullable override.
+    // javac can lose an explicit operator on the declared bound and leave the substituted
+    // argument's annotation in its place.
     List<Symbol.TypeVariableSymbol> originalTypeParams = overriddenMethod.getTypeParameters();
     Type originalBound =
         (Type) ((TypeVariable) originalTypeParams.get(typeVarIndex).asType()).getUpperBound();
@@ -3449,6 +3482,13 @@ public final class GenericsChecks {
       return true;
     }
     if (GenericsUtils.isAnnotatedAsNonNull(originalBound, config)) {
+      return false;
+    }
+    Type upperBound = substitutedTypeVar.getUpperBound();
+    if (GenericsUtils.isAnnotatedAsNullable(upperBound, config)) {
+      return true;
+    }
+    if (GenericsUtils.isAnnotatedAsNonNull(upperBound, config)) {
       return false;
     }
     // Bound may still be a free type variable (e.g. subclass keeps the enclosing type parameter).
@@ -3652,6 +3692,17 @@ public final class GenericsChecks {
         "expected ExecutableType but instead got %s",
         overriddenMethodType.getClass());
     return getTypeNullnessForRead(overriddenMethodType.getReturnType(), state);
+  }
+
+  /** Returns whether the selected modeled override return requires a non-null result. */
+  public boolean modeledOverrideReturnRequiresNonNull(Type returnType, VisitorState state) {
+    return !UnspecifiedNullness.isUnspecified(returnType)
+        && getTypeNullnessForRead(returnType, state).equals(Nullness.NONNULL);
+  }
+
+  /** Returns the parameter nullness required by the selected modeled override signature. */
+  public Nullness getModeledOverrideParameterNullness(Type parameterType, VisitorState state) {
+    return getParameterTypeNullness(parameterType, false, state);
   }
 
   /**
@@ -4627,7 +4678,7 @@ public final class GenericsChecks {
    * @param visitor the nested comparison visitor that preserves unspecified nullness from supertype
    *     clauses
    */
-  private void checkTypeParameterNullnessForOverridingMethodParameterType(
+  private boolean checkTypeParameterNullnessForOverridingMethodParameterType(
       MethodTree tree,
       Type overriddenMethodType,
       boolean overriddenMethodUnannotated,
@@ -4635,6 +4686,7 @@ public final class GenericsChecks {
       CheckIdenticalNullabilityVisitor visitor) {
     List<? extends VariableTree> methodParameters = tree.getParameters();
     List<Type> overriddenMethodParameterTypes = overriddenMethodType.getParameterTypes();
+    boolean mismatch = false;
     for (int i = 0; i < methodParameters.size(); i++) {
       Type overridingMethodParameterType = getTreeType(methodParameters.get(i), state);
       Type overriddenMethodParameterType = overriddenMethodParameterTypes.get(i);
@@ -4642,6 +4694,7 @@ public final class GenericsChecks {
         // allow contravariant subtyping
         if (!subtypeParameterNullability(
             overridingMethodParameterType, overriddenMethodParameterType, state, visitor)) {
+          mismatch = true;
           reportInvalidOverridingMethodParamTypeError(
               methodParameters.get(i),
               overriddenMethodParameterType,
@@ -4651,6 +4704,7 @@ public final class GenericsChecks {
         }
       }
     }
+    return mismatch;
   }
 
   /**
@@ -4664,7 +4718,7 @@ public final class GenericsChecks {
    * @param visitor the nested comparison visitor that preserves unspecified nullness from supertype
    *     clauses
    */
-  private void checkTypeParameterNullnessForOverridingMethodReturnType(
+  private boolean checkTypeParameterNullnessForOverridingMethodReturnType(
       MethodTree tree,
       Type overriddenMethodType,
       boolean overriddenMethodUnannotated,
@@ -4675,7 +4729,7 @@ public final class GenericsChecks {
     // annotations for array types
     Type overridingMethodReturnType = ASTHelpers.getSymbol(tree).getReturnType();
     if (overriddenMethodReturnType.isRaw() || overridingMethodReturnType.isRaw()) {
-      return;
+      return false;
     }
     // allow covariant subtyping
     if (!subtypeParameterNullability(
@@ -4686,7 +4740,9 @@ public final class GenericsChecks {
           overridingMethodReturnType,
           overriddenMethodUnannotated,
           state);
+      return true;
     }
+    return false;
   }
 
   /**

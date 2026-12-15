@@ -813,16 +813,22 @@ public class NullAway extends BugChecker
       Symbol.MethodSymbol closestOverriddenMethod =
           NullabilityUtil.getClosestOverriddenMethod(methodSymbol, state.getTypes());
       if (closestOverriddenMethod != null) {
-        Type modeledOverriddenMethodType = null;
         if (config.isJSpecifyMode()) {
-          modeledOverriddenMethodType =
-              genericsChecks.getModeledOverriddenMethodType(
-                  methodSymbol, closestOverriddenMethod, state);
-          genericsChecks.checkTypeParameterNullnessForMethodOverriding(
-              tree, methodSymbol, closestOverriddenMethod, modeledOverriddenMethodType, state);
+          for (Type modeledType :
+              genericsChecks.getModeledOverriddenMethodTypes(
+                  methodSymbol, closestOverriddenMethod, state)) {
+            boolean nestedMismatch =
+                genericsChecks.checkTypeParameterNullnessForMethodOverriding(
+                    tree, methodSymbol, closestOverriddenMethod, modeledType, state);
+            Description rootMismatch =
+                checkOverriding(closestOverriddenMethod, methodSymbol, modeledType, null, state);
+            if (nestedMismatch || rootMismatch != Description.NO_MATCH) {
+              return rootMismatch;
+            }
+          }
+          return Description.NO_MATCH;
         }
-        return checkOverriding(
-            closestOverriddenMethod, methodSymbol, modeledOverriddenMethodType, null, state);
+        return checkOverriding(closestOverriddenMethod, methodSymbol, null, null, state);
       }
     }
     return Description.NO_MATCH;
@@ -1053,6 +1059,9 @@ public class NullAway extends BugChecker
                   : Nullness.NONNULL;
         } else if (Nullness.paramHasNullableAnnotation(overriddenMethod, i, config)) {
           paramNullness = Nullness.NULLABLE;
+        } else if (modeledParameterType != null) {
+          paramNullness =
+              genericsChecks.getModeledOverrideParameterNullness(modeledParameterType, state);
         } else if (config.isJSpecifyMode()) {
           // Check if the parameter type is a type variable and the corresponding generic type
           // argument is @Nullable
@@ -1606,11 +1615,7 @@ public class NullAway extends BugChecker
     // ignore that annotation since the result is always non-null.
     if (!overridingMethod.isConstructor()
         && overriddenMethodReturnsNonNull(
-            overriddenMethod,
-            overridingMethod.owner,
-            modeledOverriddenMethodType,
-            memberReferenceTree,
-            state)
+            overriddenMethod, modeledOverriddenMethodType, memberReferenceTree, state)
         && getOverridingMethodReturnNullness(overridingMethod, resolvedReference, state)
             .equals(Nullness.NULLABLE)
         && (memberReferenceTree == null
@@ -1682,44 +1687,30 @@ public class NullAway extends BugChecker
 
   private boolean overriddenMethodReturnsNonNull(
       Symbol.MethodSymbol overriddenMethod,
-      Symbol enclosingSymbol,
       @Nullable Type modeledOverriddenMethodType,
       @Nullable MemberReferenceTree memberReferenceTree,
       VisitorState state) {
     if (overriddenMethod.getReturnType().getKind() == TypeKind.VOID) {
       return false;
     }
-    if (modeledOverriddenMethodType != null) {
-      Type modeledReturnType = modeledOverriddenMethodType.getReturnType();
-      if (Nullness.hasNullableAnnotation(
-          modeledReturnType.getAnnotationMirrors().stream(), config)) {
-        return false;
-      }
+    if (modeledOverriddenMethodType != null
+        && !genericsChecks.modeledOverrideReturnRequiresNonNull(
+            modeledOverriddenMethodType.getReturnType(), state)) {
+      return false;
     }
     Nullness methodReturnNullness =
         getMethodReturnNullness(overriddenMethod, state, Nullness.NULLABLE);
     if (!methodReturnNullness.equals(Nullness.NONNULL)) {
       return false;
     }
-    // In JSpecify mode, for generic methods, we additionally need to check the return nullness
-    // using the type arguments from the type enclosing the overriding method
-    if (config.isJSpecifyMode()) {
-      if (memberReferenceTree != null) {
-        // For a method reference, we get generic type arguments from javac's inferred type for the
-        // tree, which properly preserves type-use annotations
-        Type functionalInterfaceType = genericsChecks.getPolyExpressionType(memberReferenceTree);
-        return genericsChecks
-                .getGenericMethodReturnTypeNullness(
-                    overriddenMethod, functionalInterfaceType, state)
-                .equals(Nullness.NONNULL)
-            && !genericsChecks.passingLambdaOrMethodRefWithGenericReturnToUnmarkedCode(
-                overriddenMethod, memberReferenceTree, state, codeAnnotationInfo);
-      } else {
-        // Use the enclosing class of the overriding method to find generic type arguments
-        return genericsChecks
-            .getGenericMethodReturnTypeNullness(overriddenMethod, enclosingSymbol, state)
-            .equals(Nullness.NONNULL);
-      }
+    if (config.isJSpecifyMode() && memberReferenceTree != null) {
+      // The functional interface type contains javac's inferred type arguments and annotations.
+      Type functionalInterfaceType = genericsChecks.getPolyExpressionType(memberReferenceTree);
+      return genericsChecks
+              .getGenericMethodReturnTypeNullness(overriddenMethod, functionalInterfaceType, state)
+              .equals(Nullness.NONNULL)
+          && !genericsChecks.passingLambdaOrMethodRefWithGenericReturnToUnmarkedCode(
+              overriddenMethod, memberReferenceTree, state, codeAnnotationInfo);
     }
     return true;
   }

@@ -110,6 +110,70 @@ public class TypeSubstitutionUtilsTests {
         .doTest();
   }
 
+  @Test
+  public void sharedGenericDiamondReusesEquivalentParameterizations() {
+    StringBuilder source =
+        new StringBuilder(
+            """
+            import java.util.List;
+            interface Root<T> {}
+            interface Left0<T> extends Root<List<T>> {}
+            interface Right0<T> extends Root<List<T>> {}
+            """);
+    for (int level = 1; level <= 5; level++) {
+      source.append(
+          """
+          interface Left%d<T> extends Left%d<T>, Right%d<T> {}
+          interface Right%d<T> extends Left%d<T>, Right%d<T> {}
+          """
+              .formatted(level, level - 1, level - 1, level, level - 1, level - 1));
+    }
+    source.append(
+        """
+        interface Unrelated<T> {}
+        interface Test extends Left5<String>, Right5<String>, Unrelated<String> {}
+        """);
+    CompilationTestHelper.newInstance(OverrideSupertypeChecker.class, getClass())
+        .addSourceLines("Test.java", source.toString())
+        .doTest();
+  }
+
+  /** Counts inheritance-edge preparation independently of javac's own inheritance validation. */
+  @BugPattern(summary = "Checks reuse of parameterized inheritance paths", severity = SUGGESTION)
+  public static final class OverrideSupertypeChecker extends BugChecker
+      implements BugChecker.ClassTreeMatcher {
+    private static final Supplier<Symbol> ROOT =
+        VisitorState.memoize(state -> state.getSymbolFromString("Root"));
+    private final Config config =
+        new NullAway(ErrorProneFlags.fromMap(Map.of("NullAway:OnlyNullMarked", "true")))
+            .getConfig();
+
+    @Override
+    public Description matchClass(ClassTree tree, VisitorState state) {
+      if (!tree.getSimpleName().contentEquals("Test")) {
+        return NO_MATCH;
+      }
+      var root = (Symbol.ClassSymbol) ROOT.get(state);
+      var site = (Type.ClassType) ASTHelpers.getSymbol(tree).type;
+      int[] preparations = {0};
+      var views =
+          ClassDeclarationNullnessAnnotUtils.getDistinctAnnotatedSupertypes(
+              site,
+              root,
+              state.getTypes(),
+              config,
+              (declaringClass, directSupertype) -> {
+                assertThat(directSupertype.tsym.getSimpleName().toString())
+                    .isNotEqualTo("Unrelated");
+                preparations[0]++;
+                return directSupertype;
+              });
+      assertThat(views).hasSize(1);
+      assertThat(preparations[0]).isLessThan(40);
+      return NO_MATCH;
+    }
+  }
+
   /**
    * Observes bound model lookups while preparing distinct declarations that use the same formal.
    */
@@ -128,7 +192,9 @@ public class TypeSubstitutionUtilsTests {
         var copy = new Type.TypeVar(formal.tsym, formal.getUpperBound(), formal.getLowerBound());
         Handler handler = new Handler() {};
         Type bound = UnspecifiedNullness.prepareUpperBound(formal, state, config, handler);
-        assertThat(UnspecifiedNullness.isUnspecified(bound.getTypeArguments().head)).isTrue();
+        assertWithMessage("Prepared bound of %s: %s", formal, bound)
+            .that(UnspecifiedNullness.isUnspecified(bound.getTypeArguments().head))
+            .isTrue();
         assertThat(UnspecifiedNullness.prepareUpperBound(copy, state, config, handler))
             .isSameInstanceAs(bound);
         return NO_MATCH;
@@ -146,7 +212,8 @@ public class TypeSubstitutionUtilsTests {
           Type prepared =
               UnspecifiedNullness.prepareMethodType(
                   ASTHelpers.getSymbol(method), state, config, handler);
-          assertThat(
+          assertWithMessage("Prepared type of %s: %s", method.getName(), prepared)
+              .that(
                   GenericsUtils.isAnnotatedAsNonNull(
                       prepared.getReturnType().getTypeArguments().head, config))
               .isFalse();

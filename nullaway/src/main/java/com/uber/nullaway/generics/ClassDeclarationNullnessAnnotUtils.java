@@ -1,13 +1,19 @@
 package com.uber.nullaway.generics;
 
+import com.google.common.base.Equivalence;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.code.Types;
 import com.uber.nullaway.Config;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 import javax.lang.model.type.DeclaredType;
@@ -74,25 +80,149 @@ public class ClassDeclarationNullnessAnnotUtils {
     }
     for (int i = 1; i < path.size(); i++) {
       Type.ClassType currentClassType = (Type.ClassType) currentType;
-      Type.ClassType currentFormalType = (Type.ClassType) currentClassType.tsym.type;
       if (currentClassType.isRaw()) {
         return null;
       }
-      Type declaredSupertype = (Type) path.get(i);
-      // javac represents intersection bounds as supertypes of a synthetic class.
-      if (prepareSupertype != null && !currentClassType.isIntersection()) {
-        declaredSupertype =
-            prepareSupertype.apply((Symbol.ClassSymbol) currentClassType.tsym, declaredSupertype);
-      }
       currentType =
-          TypeSubstitutionUtils.subst(
-              types,
-              declaredSupertype,
-              currentFormalType.allparams(),
-              currentClassType.allparams(),
-              config);
+          substituteSupertype(
+              currentClassType, (Type) path.get(i), types, config, prepareSupertype);
     }
     return currentType;
+  }
+
+  /**
+   * Returns the distinct parameterizations of the declaring supertype reachable through
+   * parameterized inheritance paths. Equivalent paths share work even when javac creates fresh
+   * types for them.
+   */
+  static List<Type> getDistinctAnnotatedSupertypes(
+      Type.ClassType subtype,
+      Symbol.ClassSymbol owner,
+      Types types,
+      Config config,
+      BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype) {
+    List<Type> result = new ArrayList<>();
+    Deque<Type.ClassType> pending = new ArrayDeque<>();
+    Set<Integer> visited = new HashSet<>();
+    Map<Symbol.TypeSymbol, Boolean> reachesOwner = new HashMap<>();
+    Parameterizations parameterizations = new Parameterizations(config);
+    pending.add(subtype);
+    while (!pending.isEmpty()) {
+      Type.ClassType current = pending.removeFirst();
+      if (current.isRaw() || !visited.add(parameterizations.id(current))) {
+        continue;
+      }
+      Symbol.ClassSymbol currentSymbol = (Symbol.ClassSymbol) current.tsym;
+      if (currentSymbol.equals(owner)) {
+        result.add(current);
+        continue;
+      }
+      for (Type declaredSupertype : types.directSupertypes(currentSymbol.type)) {
+        // The compiler caches its symbol closure. Prune branches before constructing annotated
+        // parameterizations, which can fan out even where none can reach the overridden owner.
+        if (reachesOwner.computeIfAbsent(
+            declaredSupertype.tsym,
+            symbol ->
+                types.closure(symbol.type).stream().anyMatch(type -> type.tsym.equals(owner)))) {
+          pending.addLast(
+              substituteSupertype(current, declaredSupertype, types, config, prepareSupertype));
+        }
+      }
+    }
+    return List.copyOf(result);
+  }
+
+  /** Substitutes the current type's actual arguments into a direct superclass or interface. */
+  private static Type.ClassType substituteSupertype(
+      Type.ClassType current,
+      Type declaredSupertype,
+      Types types,
+      Config config,
+      @Nullable BiFunction<Symbol.ClassSymbol, Type, Type> prepareSupertype) {
+    // javac represents intersection bounds as supertypes of a synthetic class.
+    if (prepareSupertype != null && !current.isIntersection()) {
+      declaredSupertype =
+          prepareSupertype.apply((Symbol.ClassSymbol) current.tsym, declaredSupertype);
+    }
+    return (Type.ClassType)
+        TypeSubstitutionUtils.subst(
+            types, declaredSupertype, current.tsym.type.allparams(), current.allparams(), config);
+  }
+
+  /** Interns type shapes with their nullness operators, hashing shared argument trees once. */
+  private static final class Parameterizations {
+    private enum Operator {
+      UNSPECIFIED,
+      NULLABLE,
+      NON_NULL,
+      DEFAULT
+    }
+
+    /** Describes a type using interned identifiers for its component types. */
+    private record Shape(Object head, Operator operator, List<Integer> components) {}
+
+    private final Config config;
+    private final IdentityHashMap<Type, Integer> byIdentity = new IdentityHashMap<>();
+    private final Map<Shape, Integer> byShape = new HashMap<>();
+
+    private Parameterizations(Config config) {
+      this.config = config;
+    }
+
+    /** Gets the identifier for this type in the current inheritance traversal. */
+    private int id(Type type) {
+      // Recursive calls populate byIdentity too, so computeIfAbsent is unsuitable here.
+      Integer previous = byIdentity.get(type);
+      if (previous != null) {
+        return previous;
+      }
+      int id = byShape.computeIfAbsent(shape(type), unused -> byShape.size());
+      byIdentity.put(type, id);
+      return id;
+    }
+
+    /** Includes the enclosing type and wildcard kind so differing contracts stay distinct. */
+    private Shape shape(Type type) {
+      Operator operator = operator(type);
+      if (type instanceof Type.CapturedType) {
+        // A capture is a fresh variable and can have recursive bounds.
+        return new Shape(Equivalence.identity().wrap(type), operator, List.of());
+      }
+      if (type instanceof Type.IntersectionClassType intersection) {
+        return new Shape(
+            type.getTag(),
+            operator,
+            intersection.getExplicitComponents().stream().map(this::id).toList());
+      }
+      if (type instanceof Type.ClassType classType) {
+        List<Integer> components = new ArrayList<>(classType.getTypeArguments().size() + 1);
+        components.add(id(classType.getEnclosingType()));
+        for (Type argument : classType.getTypeArguments()) {
+          components.add(id(argument));
+        }
+        return new Shape(type.tsym, operator, components);
+      }
+      if (type instanceof Type.ArrayType array) {
+        return new Shape(type.getTag(), operator, List.of(id(array.elemtype)));
+      }
+      if (type instanceof Type.WildcardType wildcard) {
+        return new Shape(wildcard.kind, operator, List.of(id(wildcard.type)));
+      }
+      return new Shape(type.tsym == null ? type.getTag() : type.tsym, operator, List.of());
+    }
+
+    /** Distinguishes the operators used by override substitution and comparison. */
+    private Operator operator(Type type) {
+      if (UnspecifiedNullness.isUnspecified(type)) {
+        return Operator.UNSPECIFIED;
+      }
+      if (GenericsUtils.isAnnotatedAsNullable(type, config)) {
+        return Operator.NULLABLE;
+      }
+      return GenericsUtils.isAnnotatedAsNonNull(type, config)
+          ? Operator.NON_NULL
+          : Operator.DEFAULT;
+    }
   }
 
   private static boolean dfsWithFormals(
