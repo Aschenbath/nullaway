@@ -148,6 +148,30 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
     return type.getAnnotationMirrors().stream().anyMatch(annotation -> isMarker(annotation.type));
   }
 
+  /**
+   * Checks the components printed in a diagnostic for unspecified nullness. Only explicit bounds
+   * appear in the type, so this walk never follows a type variable back into a recursive bound.
+   */
+  static boolean hasUnspecifiedComponent(Type type) {
+    if (type instanceof Type.ArrayType array) {
+      return isUnspecifiedOrContainsMarker(array.elemtype);
+    }
+    if (type instanceof Type.WildcardType wildcard) {
+      return wildcard.kind != BoundKind.UNBOUND && isUnspecifiedOrContainsMarker(wildcard.type);
+    }
+    if (type instanceof Type.ClassType classType) {
+      return classType.getTypeArguments().stream()
+              .anyMatch(UnspecifiedNullness::isUnspecifiedOrContainsMarker)
+          || hasUnspecifiedComponent(classType.getEnclosingType());
+    }
+    return false;
+  }
+
+  /** Includes the component's own operator as well as the operators nested inside it. */
+  private static boolean isUnspecifiedOrContainsMarker(Type type) {
+    return isUnspecified(type) || hasUnspecifiedComponent(type);
+  }
+
   /** Retains the original type variables when marking a generic method's signature. */
   @Override
   public Type visitForAll(Type.ForAll type, Boolean markRoot) {

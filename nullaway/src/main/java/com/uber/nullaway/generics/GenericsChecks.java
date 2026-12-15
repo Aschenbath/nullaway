@@ -731,8 +731,8 @@ public final class GenericsChecks {
             "Method returns "
                 + prettyTypeForError(overridingMethodReturnType, state)
                 + ", but overridden method returns "
-                + prettyTypeForError(
-                    overriddenMethodReturnType, state, overriddenMethodUnannotated ? config : null)
+                + prettyOverriddenTypeForError(
+                    overriddenMethodReturnType, state, overriddenMethodUnannotated)
                 + ", which has mismatched type parameter nullability");
     state.reportMatch(
         errorBuilder.createErrorDescription(
@@ -753,8 +753,8 @@ public final class GenericsChecks {
             "Parameter has type "
                 + prettyTypeForError(methodParamType, state)
                 + ", but overridden method has parameter type "
-                + prettyTypeForError(
-                    typeParameterType, state, overriddenMethodUnannotated ? config : null)
+                + prettyOverriddenTypeForError(
+                    typeParameterType, state, overriddenMethodUnannotated)
                 + ", which has mismatched type parameter nullability");
     state.reportMatch(
         errorBuilder.createErrorDescription(
@@ -4672,8 +4672,7 @@ public final class GenericsChecks {
    *
    * @param tree tree for overriding method
    * @param overriddenMethodType type of the overridden method
-   * @param overriddenMethodUnannotated whether the diagnostic should show explicit non-null
-   *     annotations on the overridden type
+   * @param overriddenMethodUnannotated whether the overridden method is unmarked
    * @param state the visitor state
    * @param visitor the nested comparison visitor that preserves unspecified nullness from supertype
    *     clauses
@@ -4712,8 +4711,7 @@ public final class GenericsChecks {
    *
    * @param tree tree for overriding method
    * @param overriddenMethodType type of the overridden method
-   * @param overriddenMethodUnannotated whether the diagnostic should show explicit non-null
-   *     annotations on the overridden type
+   * @param overriddenMethodUnannotated whether the overridden method is unmarked
    * @param state the visitor state
    * @param visitor the nested comparison visitor that preserves unspecified nullness from supertype
    *     clauses
@@ -4876,13 +4874,19 @@ public final class GenericsChecks {
 
   /** Prints a type for diagnostics using simple names and showing nullable annotations. */
   private static String prettyTypeForError(Type type, VisitorState state) {
-    return prettyTypeForError(type, state, null);
+    return type.accept(new GenericTypePrettyPrintingVisitor(state, null), false);
   }
 
-  /** Prints explicit non-null annotations as well when {@code nonNullAnnotationConfig} is set. */
-  private static String prettyTypeForError(
-      Type type, VisitorState state, @Nullable Config nonNullAnnotationConfig) {
-    return type.accept(new GenericTypePrettyPrintingVisitor(state, nonNullAnnotationConfig), null);
+  /**
+   * Distinguishes non-null components from unspecified ones in an overridden type. A marked method
+   * can inherit unspecified type arguments through an unmarked supertype clause.
+   */
+  private String prettyOverriddenTypeForError(
+      Type type, VisitorState state, boolean overriddenMethodUnannotated) {
+    boolean showNonNull =
+        overriddenMethodUnannotated || UnspecifiedNullness.hasUnspecifiedComponent(type);
+    return type.accept(
+        new GenericTypePrettyPrintingVisitor(state, showNonNull ? config : null), false);
   }
 
   /**

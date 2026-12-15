@@ -2834,6 +2834,76 @@ public class GenericsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void overrideDiagnosticsDistinguishInheritedNullnessInMixedScopes() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import java.util.Map;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+            import org.jspecify.annotations.Nullable;
+            @NullMarked
+            class Test {
+              interface Box<T extends @Nullable Object> {}
+              static class Outer<T extends @Nullable Object> {
+                class Inner<U extends @Nullable Object> {}
+              }
+              interface Marked<T extends @Nullable Object> {
+                Map<T, String> read();
+                Map<String, String[]> markedArray();
+                <U extends @Nullable Object> Map<T, @NonNull U> projected();
+                void write(Map<T, String> value);
+                Map<String, T[]> array();
+                Map<String, ? extends T> wildcard();
+                Map<T, ? extends String> markedBound();
+                Map<String, ?> bareWildcard();
+                Map<String, ? extends String> explicitBound();
+                Outer<T>.Inner<String> inner();
+                <U extends @Nullable Object> Map<T, Map<U, String>> free();
+              }
+              @NullUnmarked interface UnmarkedMid extends Marked<String> {}
+              abstract static class FromUnmarked implements UnmarkedMid {
+                // BUG: Diagnostic contains: overridden method returns Map<String, @NonNull String>,
+                @Override public abstract Map<@Nullable String, @Nullable String> read();
+                // BUG: Diagnostic contains: overridden method returns Map<String, String []>,
+                @Override public abstract Map<@Nullable String, String[]> markedArray();
+                // BUG: Diagnostic contains: overridden method returns Map<String, @NonNull U>,
+                @Override public abstract <U extends @Nullable Object> Map<String, @Nullable U> projected();
+                // BUG: Diagnostic contains: overridden method has parameter type Map<String, @NonNull String>,
+                @Override public abstract void write(Map<@Nullable String, @Nullable String> value);
+                // BUG: Diagnostic contains: overridden method returns Map<@NonNull String, String @NonNull []>,
+                @Override public abstract Map<@Nullable String, String[]> array();
+                // BUG: Diagnostic contains: overridden method returns Map<@NonNull String, ? extends String>,
+                @Override public abstract Map<@Nullable String, ? extends String> wildcard();
+                // BUG: Diagnostic contains: overridden method returns Map<String, ? extends @NonNull String>,
+                @Override public abstract Map<String, ? extends @Nullable String> markedBound();
+                // BUG: Diagnostic contains: overridden method returns Map<String, ?>,
+                @Override public abstract Map<@Nullable String, ?> bareWildcard();
+                // BUG: Diagnostic contains: overridden method returns Map<String, ? extends String>,
+                @Override public abstract Map<@Nullable String, ? extends String> explicitBound();
+                // BUG: Diagnostic contains: overridden method returns Outer<String>.Inner<@NonNull String>,
+                @Override public abstract Outer<String>.Inner<@Nullable String> inner();
+                // BUG: Diagnostic contains: overridden method returns Map<String, @NonNull Map<U, @NonNull String>>,
+                @Override public abstract <U extends @Nullable Object> Map<String, Map<U, @Nullable String>> free();
+              }
+              @NullUnmarked
+              interface Legacy<T extends @Nullable Object> {
+                Map<String, T> nested();
+              }
+              interface MarkedMid extends Legacy<Box<String>> {}
+              abstract static class FromMarked implements MarkedMid {
+                // BUG: Diagnostic contains: overridden method returns Map<String, Box<@NonNull String>>,
+                @Override public abstract Map<@Nullable String, Box<@Nullable String>> nested();
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void overrideWildcardUsesTheScopeOfItsFormalBound() {
     makeHelper()
         .addSourceLines(

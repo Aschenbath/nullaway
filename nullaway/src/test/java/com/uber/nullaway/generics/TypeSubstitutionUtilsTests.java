@@ -335,6 +335,17 @@ public class TypeSubstitutionUtilsTests {
         // A fresh wildcard in each comparison would invalidate recursive containment checks.
         assertThat(UnspecifiedNullness.prepareUpperBound(intersection, state, config, handler))
             .isSameInstanceAs(intersection.getUpperBound());
+        // Only a bound visible in the message should affect how the other arguments are printed.
+        var bare = new Type.WildcardType(bound, BoundKind.UNBOUND, state.getSymtab().boundClass);
+        assertWithMessage("hidden implicit bound %s of %s", bound, bare)
+            .that(UnspecifiedNullness.hasUnspecifiedComponent(bare))
+            .isFalse();
+        for (BoundKind kind : List.of(BoundKind.EXTENDS, BoundKind.SUPER)) {
+          var wildcard = new Type.WildcardType(bound, kind, state.getSymtab().boundClass);
+          assertWithMessage("visible bound of %s", wildcard)
+              .that(UnspecifiedNullness.hasUnspecifiedComponent(wildcard))
+              .isTrue();
+        }
         return NO_MATCH;
       }
       Handler handler =
