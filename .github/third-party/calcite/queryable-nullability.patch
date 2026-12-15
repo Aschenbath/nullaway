@@ -1,0 +1,26 @@
+diff --git a/linq4j/src/main/java/org/apache/calcite/linq4j/ExtendedQueryable.java b/linq4j/src/main/java/org/apache/calcite/linq4j/ExtendedQueryable.java
+index 7fb59d19b..23e872184 100644
+--- a/linq4j/src/main/java/org/apache/calcite/linq4j/ExtendedQueryable.java
++++ b/linq4j/src/main/java/org/apache/calcite/linq4j/ExtendedQueryable.java
+@@ -43,7 +43,7 @@
+  *
+  * @param <TSource> Element type
+  */
+-interface ExtendedQueryable<TSource> extends ExtendedEnumerable<TSource> {
++interface ExtendedQueryable<TSource extends @Nullable Object> extends ExtendedEnumerable<TSource> {
+
+   /**
+    * Applies an accumulator function over a sequence.
+diff --git a/linq4j/src/main/java/org/apache/calcite/linq4j/RawQueryable.java b/linq4j/src/main/java/org/apache/calcite/linq4j/RawQueryable.java
+index 107c85529..72972ffb3 100644
+--- a/linq4j/src/main/java/org/apache/calcite/linq4j/RawQueryable.java
++++ b/linq4j/src/main/java/org/apache/calcite/linq4j/RawQueryable.java
+@@ -31,7 +31,7 @@
+  *
+  * @param <T> Element type
+  */
+-public interface RawQueryable<T> extends Enumerable<T> {
++public interface RawQueryable<T extends @Nullable Object> extends Enumerable<T> {
+   /**
+    * Gets the type of the element(s) that are returned when the expression
+    * tree associated with this Queryable is executed.
