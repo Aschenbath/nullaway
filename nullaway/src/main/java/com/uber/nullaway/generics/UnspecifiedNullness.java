@@ -47,6 +47,9 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
   private static final Supplier<Map<Symbol.TypeSymbol, Boolean>> NULL_EXCLUSIVE_BOUNDS =
       VisitorState.memoize(state -> new HashMap<>());
 
+  private static final Supplier<Map<Symbol.TypeSymbol, Type>> PREPARED_UPPER_BOUNDS =
+      VisitorState.memoize(state -> new HashMap<>());
+
   /** Identifies a direct supertype clause independently of javac's type instances. */
   private record SupertypeClause(Symbol.ClassSymbol declaringClass, Symbol.TypeSymbol supertype) {}
 
@@ -54,14 +57,20 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
   private final VisitorState state;
   private final Handler handler;
   private final boolean unmarked;
+  private final boolean preparingUpperBound;
   private final Attribute.TypeCompound marker;
 
   private UnspecifiedNullness(
-      VisitorState state, Config config, Handler handler, boolean unmarked) {
+      VisitorState state,
+      Config config,
+      Handler handler,
+      boolean unmarked,
+      boolean preparingUpperBound) {
     this.state = state;
     this.config = config;
     this.handler = handler;
     this.unmarked = unmarked;
+    this.preparingUpperBound = preparingUpperBound;
     this.marker = new Attribute.TypeCompound(MARKER.get(state), List.nil(), null);
   }
 
@@ -80,7 +89,8 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
               boolean unmarked =
                   CodeAnnotationInfo.instance(state.context)
                       .isSymbolUnannotated(method, config, handler);
-              return new UnspecifiedNullness(state, config, handler, unmarked).visit(type, false);
+              return new UnspecifiedNullness(state, config, handler, unmarked, false)
+                  .visit(type, false);
             });
   }
 
@@ -102,8 +112,24 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
               boolean unmarked =
                   !CodeAnnotationInfo.instance(state.context)
                       .isClassNullAnnotated(declaringClass, config, handler);
-              return new UnspecifiedNullness(state, config, handler, unmarked)
+              return new UnspecifiedNullness(state, config, handler, unmarked, false)
                   .visit(declaredSupertype, false);
+            });
+  }
+
+  /** Prepares the nested components of a wildcard's formal bound in its declaration scope. */
+  static Type prepareUpperBound(
+      Type.TypeVar formal, VisitorState state, Config config, Handler handler) {
+    return PREPARED_UPPER_BOUNDS
+        .get(state)
+        .computeIfAbsent(
+            formal.tsym,
+            symbol -> {
+              boolean unmarked =
+                  CodeAnnotationInfo.instance(state.context)
+                      .isSymbolUnannotated(symbol.owner, config, handler);
+              return new UnspecifiedNullness(state, config, handler, unmarked, true)
+                  .visit(symbol.type.getUpperBound(), false);
             });
   }
 
@@ -131,6 +157,13 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
 
   @Override
   public Type visitClassType(Type.ClassType type, Boolean markRoot) {
+    if (type instanceof Type.IntersectionClassType intersection) {
+      List<Type> components = intersection.getComponents();
+      List<Type> prepared = components.map(component -> visit(component, false));
+      return prepared == components
+          ? type
+          : TypeSubstitutionUtils.rebuildIntersection(intersection, prepared);
+    }
     Type enclosing = type.getEnclosingType();
     Type markedEnclosing = visit(enclosing, false);
     List<Type> arguments = type.getTypeArguments();
@@ -153,8 +186,9 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
     if (type.kind != BoundKind.UNBOUND) {
       return super.visitWildcardType(type, true);
     }
-    // The marker on a bare wildcard describes its implicit bound at this use site.
-    return unmarked ? addMarker(type) : type;
+    // Effective-bound reconstruction relies on stable wildcard identities to terminate recursive
+    // containment checks. Only signatures and clauses attach a marker to the bare wildcard itself.
+    return unmarked && !preparingUpperBound ? addMarker(type) : type;
   }
 
   @Override

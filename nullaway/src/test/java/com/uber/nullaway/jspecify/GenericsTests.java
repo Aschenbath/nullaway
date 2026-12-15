@@ -2809,6 +2809,65 @@ public class GenericsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void overrideWildcardUsesTheScopeOfItsFormalBound() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+            @NullMarked
+            class Test {
+              interface Box<T extends @Nullable Object> {}
+              @NullUnmarked interface UnmarkedBox<T extends Box<String>> {}
+              @NullUnmarked interface DependentBox<T extends Box<String>, U extends T> {}
+              @NullUnmarked
+              interface AnnotatedBound<U extends @Nullable Object, T extends @Nullable Box<@Nullable U>> {}
+              interface MarkedDependentBox<T extends Box<String>, U extends T> {}
+              interface MarkedBox<T extends Box<? extends @Nullable String>> {}
+              interface Tag {}
+              @NullUnmarked interface IntersectionBox<T extends Box<String> & Tag> {}
+              @NullUnmarked
+              interface Legacy {
+                void unmarkedParameter(UnmarkedBox<?> value);
+                UnmarkedBox<?> unmarkedReturn();
+                DependentBox<?, ?> dependentReturn();
+                AnnotatedBound<@NonNull String, ?> projectedBound();
+                MarkedDependentBox<?, ?> markedDependentReturn();
+                void nestedParameter(Box<UnmarkedBox<?>> value);
+                void intersectionParameter(IntersectionBox<?> value);
+                void explicitNullableBound(MarkedBox<?> value);
+              }
+              abstract static class Impl implements Legacy {
+                @Override public abstract void unmarkedParameter(
+                    UnmarkedBox<? extends Box<@Nullable String>> value);
+                @Override public abstract UnmarkedBox<? extends Box<@Nullable String>>
+                    unmarkedReturn();
+                @Override public abstract DependentBox<?, ? extends Box<@Nullable String>>
+                    dependentReturn();
+                @Override public abstract AnnotatedBound<@NonNull String, ? extends Box<@Nullable String>>
+                    projectedBound();
+                @Override public abstract MarkedDependentBox<?, ? extends Box<@Nullable String>>
+                    // BUG: Diagnostic contains: mismatched type parameter nullability
+                    markedDependentReturn();
+                @Override public abstract void nestedParameter(
+                    Box<UnmarkedBox<? extends Box<@Nullable String>>> value);
+                @Override public abstract void intersectionParameter(
+                    IntersectionBox<? extends Box<@Nullable String>> value);
+                @Override
+                public abstract void explicitNullableBound(
+                    // BUG: Diagnostic contains: mismatched type parameter nullability
+                    MarkedBox<? extends Box<? extends String>> value);
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void nestedOverrideNullnessUsesScopeOfSupertypeArguments() {
     makeHelper()
         .addSourceLines(

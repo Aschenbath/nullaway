@@ -203,11 +203,13 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
     if (config.handleWildcardGenerics()) {
       lhsParameterization = new ParameterizationKey(lhsType);
       rhsParameterization = new ParameterizationKey((Type.ClassType) rhsTypeAsSuper);
+      boolean prepareDeclarationBounds = prepareSupertype != null;
       lhsUpperBounds =
-          GenericsUtils.effectiveUpperBoundsForTypeArguments(lhsType, state, config, handler);
+          GenericsUtils.effectiveUpperBoundsForTypeArguments(
+              lhsType, state, config, handler, prepareDeclarationBounds);
       rhsUpperBounds =
           GenericsUtils.effectiveUpperBoundsForTypeArguments(
-              (Type.ClassType) rhsTypeAsSuper, state, config, handler);
+              (Type.ClassType) rhsTypeAsSuper, state, config, handler, prepareDeclarationBounds);
     }
     for (int i = 0; i < lhsTypeArguments.size(); i++) {
       Type lhsTypeArgument = lhsTypeArguments.get(i);

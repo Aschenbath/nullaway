@@ -103,6 +103,8 @@ public class TypeSubstitutionUtilsTests {
             interface Test<T> {
               List<T> first();
               List<T> second();
+              @org.jspecify.annotations.NullUnmarked
+              interface Legacy<U extends List<String>> {}
             }
             """)
         .doTest();
@@ -121,6 +123,16 @@ public class TypeSubstitutionUtilsTests {
 
     @Override
     public Description matchClass(ClassTree tree, VisitorState state) {
+      if (tree.getSimpleName().contentEquals("Legacy")) {
+        var formal = (Type.TypeVar) ASTHelpers.getSymbol(tree).type.getTypeArguments().head;
+        var copy = new Type.TypeVar(formal.tsym, formal.getUpperBound(), formal.getLowerBound());
+        Handler handler = new Handler() {};
+        Type bound = UnspecifiedNullness.prepareUpperBound(formal, state, config, handler);
+        assertThat(UnspecifiedNullness.isUnspecified(bound.getTypeArguments().head)).isTrue();
+        assertThat(UnspecifiedNullness.prepareUpperBound(copy, state, config, handler))
+            .isSameInstanceAs(bound);
+        return NO_MATCH;
+      }
       Handler handler =
           new Handler() {
             @Override

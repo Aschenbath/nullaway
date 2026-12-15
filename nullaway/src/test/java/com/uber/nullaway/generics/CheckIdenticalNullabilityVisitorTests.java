@@ -481,11 +481,11 @@ public class CheckIdenticalNullabilityVisitorTests {
     private String checkFreshBoundsCycle(Type.ClassType original, VisitorState state) {
       Type firstBound =
           GenericsUtils.effectiveUpperBoundsForTypeArguments(
-                  original, state, nullAway.getConfig(), nullAway.getHandler())
+                  original, state, nullAway.getConfig(), nullAway.getHandler(), false)
               .get(0);
       Type secondBound =
           GenericsUtils.effectiveUpperBoundsForTypeArguments(
-                  original, state, nullAway.getConfig(), nullAway.getHandler())
+                  original, state, nullAway.getConfig(), nullAway.getHandler(), false)
               .get(0);
       assertThat(firstBound.isIntersection()).isTrue();
       assertThat(secondBound).isNotSameInstanceAs(firstBound);
@@ -512,7 +512,7 @@ public class CheckIdenticalNullabilityVisitorTests {
               original.getEnclosingType(), List.of(rhsWildcard, rhsWildcard), original.tsym);
       java.util.List<Type> rhsBounds =
           GenericsUtils.effectiveUpperBoundsForTypeArguments(
-              rhs, state, nullAway.getConfig(), nullAway.getHandler());
+              rhs, state, nullAway.getConfig(), nullAway.getHandler(), false);
       assertThat(nullAway.getGenericsChecks().isNullableAnnotated(rhsBounds.get(0))).isFalse();
       assertThat(nullAway.getGenericsChecks().isNullableAnnotated(rhsBounds.get(1))).isTrue();
       Type.ClassType firstOnlyRhs =
@@ -529,12 +529,12 @@ public class CheckIdenticalNullabilityVisitorTests {
       Type.ClassType firstBound =
           (Type.ClassType)
               GenericsUtils.effectiveUpperBoundsForTypeArguments(
-                      original, state, nullAway.getConfig(), nullAway.getHandler())
+                      original, state, nullAway.getConfig(), nullAway.getHandler(), false)
                   .get(0);
       Type.ClassType secondBound =
           (Type.ClassType)
               GenericsUtils.effectiveUpperBoundsForTypeArguments(
-                      original, state, nullAway.getConfig(), nullAway.getHandler())
+                      original, state, nullAway.getConfig(), nullAway.getHandler(), false)
                   .get(0);
       assertThat(firstBound.getTypeArguments().head)
           .isSameInstanceAs(secondBound.getTypeArguments().head);

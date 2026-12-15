@@ -37,7 +37,7 @@ public class TypeSubstitutionUtils {
    * {@code TypeMetadataBuilder.cloneTypeWithMetadata} cannot be used here: on JDK 17 it throws an
    * {@code AssertionError}, and on JDK 21 and later it can return a plain class type.
    */
-  private static Type.IntersectionClassType rebuildIntersection(
+  static Type.IntersectionClassType rebuildIntersection(
       Type.IntersectionClassType original, List<Type> components) {
     return new Type.IntersectionClassType(
         components, (Symbol.ClassSymbol) original.tsym, original.allInterfaces);
@@ -195,7 +195,14 @@ public class TypeSubstitutionUtils {
    */
   public static Type restoreExplicitNullabilityAnnotations(
       Type origType, Type newType, Types types, Config config) {
-    return new RestoreNullnessAnnotationsVisitor(types, config).visit(newType, origType);
+    return new RestoreNullnessAnnotationsVisitor(types, config, null).visit(newType, origType);
+  }
+
+  /** Restores nested nullness from a formal bound while preserving the contextual root. */
+  static Type restoreBoundNullness(
+      Type declarationBound, Type contextualBound, Types types, Config config) {
+    return new RestoreNullnessAnnotationsVisitor(types, config, contextualBound)
+        .visit(contextualBound, declarationBound);
   }
 
   /**
@@ -486,15 +493,16 @@ public class TypeSubstitutionUtils {
   }
 
   /**
-   * A visitor that restores explicit nullability annotations on types nested within another type to
-   * the corresponding positions in the visited type. If no annotations need to be restored, returns
-   * the visited type object itself.
+   * A visitor that restores nullness annotations on types nested within another type to the
+   * corresponding positions in the visited type. If no annotations need to be restored, returns the
+   * visited type object itself.
    */
   @SuppressWarnings("ReferenceEquality")
   private static class RestoreNullnessAnnotationsVisitor extends Types.MapVisitor<Type> {
 
     private final Types types;
     private final Config config;
+    private final @Nullable Type contextualBoundRoot;
 
     /** Formal target/source pairs, scoped to this restoration operation and allocated lazily. */
     private @Nullable IdentityHashMap<Type.TypeVar, IdentityHashMap<Type.TypeVar, BoundPair>>
@@ -666,9 +674,11 @@ public class TypeSubstitutionUtils {
       return completed.resultType;
     }
 
-    RestoreNullnessAnnotationsVisitor(Types types, Config config) {
+    RestoreNullnessAnnotationsVisitor(
+        Types types, Config config, @Nullable Type contextualBoundRoot) {
       this.types = types;
       this.config = config;
+      this.contextualBoundRoot = contextualBoundRoot;
     }
 
     @Override
@@ -977,13 +987,23 @@ public class TypeSubstitutionUtils {
      * Updates the nullability annotations on a type {@code t} based on the nullability annotations
      * on a type {@code other}. When {@code other} is an intersection, copies the nullness
      * annotation of the first explicit component that carries one and whose nullability matches the
-     * intersection's. If no such component exists, returns {@code t} unchanged.
+     * intersection's. For contextual bounds, preserves the root and existing qualifiers on
+     * components drawn from concrete types. A type-variable use still applies its operator to the
+     * substituted argument.
      *
      * @param t the type to update
      * @param other the type to update from
      * @return the updated type, or {@code t} if no updates were made
      */
     private Type updateDirectNullabilityAnnotationsForType(Type t, Type other) {
+      if (contextualBoundRoot == t
+          || (contextualBoundRoot != null
+              && !(other instanceof Type.TypeVar)
+              && (GenericsUtils.isAnnotatedAsNullable(t, config)
+                  || GenericsUtils.isAnnotatedAsNonNull(t, config)
+                  || UnspecifiedNullness.isUnspecified(t)))) {
+        return t;
+      }
       if (other instanceof Type.IntersectionClassType source) {
         for (Type component : GenericsUtils.nullabilityMatchingComponents(source, config)) {
           Type updated = updateDirectNullabilityAnnotationsForType(t, component);

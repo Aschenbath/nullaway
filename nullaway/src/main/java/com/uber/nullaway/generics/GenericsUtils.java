@@ -119,7 +119,7 @@ public class GenericsUtils {
       Type.TypeVar formalTypeVariable =
           capturedType.wildcard == null ? null : capturedType.wildcard.bound;
       return resolveEffectiveUpperBound(
-          capturedType, formalTypeVariable, Map.of(), state, config, handler);
+          capturedType, formalTypeVariable, Map.of(), state, config, handler, false);
     }
     if (typeArg instanceof WildcardType wildcardType) {
       return wildcardUpperBound(wildcardType, state, config, handler);
@@ -134,7 +134,7 @@ public class GenericsUtils {
   static Type wildcardUpperBound(
       WildcardType wildcardType, VisitorState state, Config config, Handler handler) {
     return resolveEffectiveUpperBound(
-        wildcardType, wildcardType.bound, Map.of(), state, config, handler);
+        wildcardType, wildcardType.bound, Map.of(), state, config, handler, false);
   }
 
   /**
@@ -150,10 +150,15 @@ public class GenericsUtils {
    * @param state visitor state
    * @param config NullAway configuration
    * @param handler NullAway extension handler
+   * @param prepareDeclarationBounds whether to derive nested nullness from implicit formal bounds
    * @return effective upper bounds aligned with {@link ClassType#getTypeArguments()}
    */
   static java.util.List<Type> effectiveUpperBoundsForTypeArguments(
-      ClassType classType, VisitorState state, Config config, Handler handler) {
+      ClassType classType,
+      VisitorState state,
+      Config config,
+      Handler handler,
+      boolean prepareDeclarationBounds) {
     List<Type> typeArguments = classType.getTypeArguments();
     List<Type> correspondingTypeVariables = classType.tsym.type.getTypeArguments();
     Verify.verify(
@@ -222,7 +227,8 @@ public class GenericsUtils {
               captureToFormalTypeVar,
               state,
               config,
-              handler));
+              handler,
+              prepareDeclarationBounds));
     }
     return effectiveUpperBounds;
   }
@@ -247,6 +253,7 @@ public class GenericsUtils {
    * @param state visitor state
    * @param config NullAway configuration
    * @param handler NullAway extension handler
+   * @param prepareDeclarationBounds whether to derive nested nullness from implicit formal bounds
    * @return the resolved effective upper bound
    */
   private static Type resolveEffectiveUpperBound(
@@ -255,7 +262,8 @@ public class GenericsUtils {
       Map<Type, Type.TypeVar> captureToFormalTypeVar,
       VisitorState state,
       Config config,
-      Handler handler) {
+      Handler handler,
+      boolean prepareDeclarationBounds) {
     Type upperBound;
     if (type instanceof CapturedType capturedType) {
       upperBound = capturedType.getUpperBound();
@@ -283,7 +291,7 @@ public class GenericsUtils {
         if (formalTypeVariable != null && !captureHasDirectNullnessAnnotation) {
           upperBound =
               applyDeclarationUpperBoundNullabilityIfApplicable(
-                  upperBound, formalTypeVariable, state, config, handler);
+                  upperBound, formalTypeVariable, state, config, handler, prepareDeclarationBounds);
         }
       }
     } else if (type instanceof WildcardType wildcardType) {
@@ -296,7 +304,12 @@ public class GenericsUtils {
         if (formalTypeVariable != null) {
           upperBound =
               applyDeclarationUpperBoundNullabilityIfApplicable(
-                  formalTypeVariable.getUpperBound(), formalTypeVariable, state, config, handler);
+                  formalTypeVariable.getUpperBound(),
+                  formalTypeVariable,
+                  state,
+                  config,
+                  handler,
+                  prepareDeclarationBounds);
         } else {
           upperBound = Symtab.instance(state.context).objectType;
         }
@@ -317,11 +330,18 @@ public class GenericsUtils {
           captureToFormalTypeVar,
           state,
           config,
-          handler);
+          handler,
+          prepareDeclarationBounds);
     }
     if (upperBound instanceof WildcardType wildcardUpperBound) {
       return resolveEffectiveUpperBound(
-          wildcardUpperBound, formalTypeVariable, captureToFormalTypeVar, state, config, handler);
+          wildcardUpperBound,
+          formalTypeVariable,
+          captureToFormalTypeVar,
+          state,
+          config,
+          handler,
+          prepareDeclarationBounds);
     }
     return upperBound;
   }
@@ -338,14 +358,17 @@ public class GenericsUtils {
    * @param state visitor state
    * @param config NullAway configuration
    * @param handler NullAway extension handler
+   * @param prepareDeclarationBounds whether to restore the formal declaration's nested defaults
    * @return the upper bound with applicable declaration-level nullability applied
    */
+  @SuppressWarnings({"ReferenceEquality", "TypeEquals"})
   private static Type applyDeclarationUpperBoundNullabilityIfApplicable(
       Type upperBound,
       Type.TypeVar formalTypeVar,
       VisitorState state,
       Config config,
-      Handler handler) {
+      Handler handler,
+      boolean prepareDeclarationBounds) {
     Type declaredUpperBound = formalTypeVar.getUpperBound();
     // A dependent bound such as U extends T can be replaced entirely by capture conversion, in
     // which case the substituted type supplies its own nullability. A recursive class bound such as
@@ -362,8 +385,10 @@ public class GenericsUtils {
     // An explicit @NonNull declaration bound narrows the computed bound. A nullable declaration
     // bound only permits nullable instantiations, so it is fallback information and must not widen
     // an already-qualified computed bound.
-    if (isAnnotatedAsNonNull(declarationUpperBound, config)
-        || !upperBoundHasExplicitNullnessAnnotation) {
+    boolean restoreDeclaration =
+        isAnnotatedAsNonNull(declarationUpperBound, config)
+            || !upperBoundHasExplicitNullnessAnnotation;
+    if (restoreDeclaration) {
       upperBound =
           TypeSubstitutionUtils.restoreExplicitNullabilityAnnotations(
               declarationUpperBound, upperBound, state.getTypes(), config);
@@ -371,8 +396,17 @@ public class GenericsUtils {
     }
     if (upperBoundIsNullable(formalTypeVar.asElement(), config, handler, state)
         && !upperBoundHasExplicitNullnessAnnotation) {
-      return TypeSubstitutionUtils.typeWithAnnot(
-          upperBound, GenericsChecks.getSyntheticNullableAnnotType(state));
+      upperBound =
+          TypeSubstitutionUtils.typeWithAnnot(
+              upperBound, GenericsChecks.getSyntheticNullableAnnotType(state));
+    }
+    if (prepareDeclarationBounds) {
+      Type prepared = UnspecifiedNullness.prepareUpperBound(formalTypeVar, state, config, handler);
+      if (!restoreDeclaration || prepared != formalTypeVar.tsym.type.getUpperBound()) {
+        upperBound =
+            TypeSubstitutionUtils.restoreBoundNullness(
+                prepared, upperBound, state.getTypes(), config);
+      }
     }
     return upperBound;
   }
