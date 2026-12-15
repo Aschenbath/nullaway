@@ -414,9 +414,17 @@ public class GenericsUtils {
    */
   static boolean declaredUpperBoundIsNullable(
       Element typeVarElement, Config config, Handler handler, VisitorState state) {
-    if (fromUnannotatedMethodOrClass(typeVarElement, config, handler, state)) {
+    if (fromUnannotatedMethodOrClass(typeVarElement, config, handler, state)
+        || hasNullableUpperBoundModel(typeVarElement, handler, state)) {
       return true;
     }
+    Type upperBound = (Type) ((TypeVariable) typeVarElement.asType()).getUpperBound();
+    return isAnnotatedAsNullable(upperBound, config);
+  }
+
+  /** Returns whether a library model permits nullable instantiations of the type variable. */
+  static boolean hasNullableUpperBoundModel(
+      Element typeVarElement, Handler handler, VisitorState state) {
     // Models use declaration indices, which fresh inference symbols do not have. Keep looking at
     // the fresh bound below, but consult its original declaration for library-model overrides.
     Element modeledTypeVariable = typeVarElement;
@@ -442,8 +450,7 @@ public class GenericsUtils {
         return true;
       }
     }
-    Type upperBound = (Type) ((TypeVariable) typeVarElement.asType()).getUpperBound();
-    return isAnnotatedAsNullable(upperBound, config);
+    return false;
   }
 
   private static boolean fromUnannotatedMethodOrClass(

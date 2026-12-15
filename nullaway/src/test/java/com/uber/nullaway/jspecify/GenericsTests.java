@@ -2867,6 +2867,75 @@ public class GenericsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void overrideSubstitutionPreservesNullExclusiveTypeVariableUses() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.NullUnmarked;
+            @NullMarked
+            class Test {
+              interface Box<T extends @Nullable Object> {}
+              interface Root<T extends @Nullable Object> { T throughClause(); }
+              interface Strict<T, U extends T> extends Root<Box<U>> {
+                Box<T> implicitBound();
+                Box<U> dependentBound();
+                void put(Box<T> value);
+              }
+              interface Explicit<T extends @NonNull Object> { Box<T> explicitBound(); }
+              interface Tag {}
+              static class Base {}
+              static class Value extends Base implements Tag {}
+              interface Intersections<
+                  T extends @Nullable Base & Tag, U extends @Nullable Base & @Nullable Tag> {
+                Box<T> nonNullIntersection();
+                Box<U> nullableIntersection();
+              }
+              interface Permissive<T extends @Nullable Object> {
+                Box<T> nullableBound();
+                Box<@NonNull T> explicitUse();
+              }
+              @NullUnmarked
+              interface Legacy<T, U extends @NonNull Object> {
+                Box<T> unmarkedUse();
+                @NullMarked Box<T> unmarkedBound();
+                @NullMarked Box<U> explicitUnmarkedBound();
+              }
+              @NullUnmarked
+              interface Mid extends Strict<String, String>, Explicit<String>, Permissive<String>,
+                  Legacy<String, String>, Intersections<Value, Value> {}
+              abstract static class Impl implements Mid {
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> throughClause();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> implicitBound();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> dependentBound();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract void put(Box<@Nullable String> value);
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> explicitBound();
+                @Override public abstract Box<@Nullable String> nullableBound();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> explicitUse();
+                @Override public abstract Box<@Nullable String> unmarkedUse();
+                @Override public abstract Box<@Nullable String> unmarkedBound();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable String> explicitUnmarkedBound();
+                // BUG: Diagnostic contains: mismatched type parameter nullability
+                @Override public abstract Box<@Nullable Value> nonNullIntersection();
+                @Override public abstract Box<@Nullable Value> nullableIntersection();
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void covariantOverrideUsesScopeOfReturnSupertypeArguments() {
     makeHelper()
         .addSourceLines(

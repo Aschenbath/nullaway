@@ -9,17 +9,19 @@ import com.sun.tools.javac.code.BoundKind;
 import com.sun.tools.javac.code.Symbol;
 import com.sun.tools.javac.code.Symtab;
 import com.sun.tools.javac.code.Type;
+import com.sun.tools.javac.code.TypeTag;
 import com.sun.tools.javac.util.List;
 import com.sun.tools.javac.util.Names;
+import com.uber.nullaway.CodeAnnotationInfo;
 import com.uber.nullaway.Config;
+import com.uber.nullaway.handlers.Handler;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 
 /**
- * Marks type uses whose nullness is unspecified in unmarked declarations with a synthetic type
- * annotation. The nested nullness comparisons accept either nullness at a marked component and
- * still compare its nested components.
+ * Prepares nested types in declarations for override substitution. An unspecified component accepts
+ * either nullness while its nested components still participate in the comparison.
  */
 @SuppressWarnings({"ReferenceEquality", "TypeEquals"}) // Compare javac type objects by identity.
 final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
@@ -42,46 +44,67 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
   private static final Supplier<Map<SupertypeClause, Type>> MARKED_SUPERTYPES =
       VisitorState.memoize(state -> new HashMap<>());
 
+  private static final Supplier<Map<Symbol.TypeSymbol, Boolean>> NULL_EXCLUSIVE_BOUNDS =
+      VisitorState.memoize(state -> new HashMap<>());
+
   /** Identifies a direct supertype clause independently of javac's type instances. */
   private record SupertypeClause(Symbol.ClassSymbol declaringClass, Symbol.TypeSymbol supertype) {}
 
   private final Config config;
+  private final VisitorState state;
+  private final Handler handler;
+  private final boolean unmarked;
   private final Attribute.TypeCompound marker;
 
-  private UnspecifiedNullness(Config config, Type markerType) {
+  private UnspecifiedNullness(
+      VisitorState state, Config config, Handler handler, boolean unmarked) {
+    this.state = state;
     this.config = config;
-    this.marker = new Attribute.TypeCompound(markerType, List.nil(), null);
+    this.handler = handler;
+    this.unmarked = unmarked;
+    this.marker = new Attribute.TypeCompound(MARKER.get(state), List.nil(), null);
   }
 
   /**
-   * Marks unqualified type arguments, array elements, and wildcard bounds in an unmarked method
-   * signature before substitution. A bare wildcard carries the marker for its implicit bound.
-   * Preserves explicit nullness annotations, root parameter and return nullness, and method
-   * type-variable bounds. Reuses the result for the same declaration type within a compilation.
+   * Prepares nested components of a method signature in its declaration scope before substitution.
+   * Preserves root parameter and return nullness and method type-variable bounds. Reuses the result
+   * for the same declaration type within a compilation.
    */
-  static Type markMethodType(Type declarationType, VisitorState state, Config config) {
+  static Type prepareMethodType(
+      Symbol.MethodSymbol method, VisitorState state, Config config, Handler handler) {
     return MARKED_METHOD_TYPES
         .get(state)
         .computeIfAbsent(
-            declarationType,
-            type -> new UnspecifiedNullness(config, MARKER.get(state)).visit(type, false));
+            method.type,
+            type -> {
+              boolean unmarked =
+                  CodeAnnotationInfo.instance(state.context)
+                      .isSymbolUnannotated(method, config, handler);
+              return new UnspecifiedNullness(state, config, handler, unmarked).visit(type, false);
+            });
   }
 
   /**
-   * Marks unspecified components of a direct supertype from an unmarked declaration. Reuses the
-   * same marked type for the clause throughout the compilation.
+   * Prepares nested components of a direct supertype in the scope of the class that declares the
+   * clause. Reuses the result for that clause throughout the compilation.
    */
-  static Type markSupertype(
+  static Type prepareSupertype(
       Symbol.ClassSymbol declaringClass,
       Type declaredSupertype,
       VisitorState state,
-      Config config) {
+      Config config,
+      Handler handler) {
     return MARKED_SUPERTYPES
         .get(state)
         .computeIfAbsent(
             new SupertypeClause(declaringClass, declaredSupertype.tsym),
-            unused ->
-                new UnspecifiedNullness(config, MARKER.get(state)).visit(declaredSupertype, false));
+            unused -> {
+              boolean unmarked =
+                  !CodeAnnotationInfo.instance(state.context)
+                      .isClassNullAnnotated(declaringClass, config, handler);
+              return new UnspecifiedNullness(state, config, handler, unmarked)
+                  .visit(declaredSupertype, false);
+            });
   }
 
   /** Returns whether the annotation represents unspecified nullness. */
@@ -116,13 +139,13 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
         enclosing == markedEnclosing && arguments == markedArguments
             ? type
             : TYPE_METADATA_BUILDER.createClassType(type, markedEnclosing, markedArguments);
-    return markRoot ? markIfUnqualified(withMarkedChildren) : withMarkedChildren;
+    return markRoot ? prepareComponent(withMarkedChildren) : withMarkedChildren;
   }
 
   @Override
   public Type visitArrayType(Type.ArrayType type, Boolean markRoot) {
     Type withMarkedElement = super.visitArrayType(type, true);
-    return markRoot ? markIfUnqualified(withMarkedElement) : withMarkedElement;
+    return markRoot ? prepareComponent(withMarkedElement) : withMarkedElement;
   }
 
   @Override
@@ -131,21 +154,69 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
       return super.visitWildcardType(type, true);
     }
     // The marker on a bare wildcard describes its implicit bound at this use site.
-    return addMarker(type);
+    return unmarked ? addMarker(type) : type;
   }
 
   @Override
   public Type visitTypeVar(Type.TypeVar type, Boolean markRoot) {
-    return markRoot ? markIfUnqualified(type) : type;
+    return markRoot ? prepareComponent(type) : type;
   }
 
-  /** Adds the marker to a type use whose declaration supplies no nullness annotation. */
-  private Type markIfUnqualified(Type type) {
+  /** Determines the component's annotated or default operator before substitution. */
+  private Type prepareComponent(Type type) {
     if (GenericsUtils.isAnnotatedAsNullable(type, config)
         || GenericsUtils.isAnnotatedAsNonNull(type, config)) {
       return type;
     }
-    return addMarker(type);
+    if (unmarked) {
+      return addMarker(type);
+    }
+    if (type instanceof Type.TypeVar typeVar && hasNullExclusiveBound(typeVar.tsym)) {
+      // Restoration applies this operator to the substituted argument's root.
+      return TypeSubstitutionUtils.typeWithAnnot(
+          type, GenericsChecks.getSyntheticNonNullAnnotType(state));
+    }
+    return type;
+  }
+
+  /** Returns whether the canonical formal's upper bound excludes null in all worlds. */
+  private boolean hasNullExclusiveBound(Symbol.TypeSymbol variable) {
+    Map<Symbol.TypeSymbol, Boolean> bounds = NULL_EXCLUSIVE_BOUNDS.get(state);
+    Boolean cached = bounds.get(variable);
+    if (cached != null) {
+      return cached;
+    }
+    // An incomplete proof cannot establish null exclusivity if an erroneous bound is cyclic.
+    bounds.put(variable, false);
+    Type bound = variable.type.getUpperBound();
+    boolean result =
+        !GenericsUtils.hasNullableUpperBoundModel(variable, handler, state)
+            && boundExcludesNull(
+                bound,
+                CodeAnnotationInfo.instance(state.context)
+                    .isSymbolUnannotated(variable.owner, config, handler));
+    bounds.put(variable, result);
+    return result;
+  }
+
+  /** Follows bound roots only. Nested type arguments do not establish root null exclusivity. */
+  private boolean boundExcludesNull(Type bound, boolean boundUnmarked) {
+    if (bound instanceof Type.IntersectionClassType intersection) {
+      return intersection.getExplicitComponents().stream()
+          .anyMatch(component -> boundExcludesNull(component, boundUnmarked));
+    }
+    if (GenericsUtils.isAnnotatedAsNullable(bound, config)) {
+      return false;
+    }
+    if (GenericsUtils.isAnnotatedAsNonNull(bound, config)) {
+      return true;
+    }
+    if (boundUnmarked) {
+      return false;
+    }
+    return bound instanceof Type.TypeVar boundVariable
+        ? hasNullExclusiveBound(boundVariable.tsym)
+        : bound.hasTag(TypeTag.CLASS);
   }
 
   /** Attaches the marker while preserving the type's other annotations. */

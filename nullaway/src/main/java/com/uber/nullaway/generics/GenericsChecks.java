@@ -3231,7 +3231,7 @@ public final class GenericsChecks {
         annotationInfo.isSymbolUnannotated(overriddenMethod, config, handler);
     CheckIdenticalNullabilityVisitor visitor =
         new CheckIdenticalNullabilityVisitor(
-            state, this, config, handler, overrideSupertypePreparer(state, annotationInfo));
+            state, this, config, handler, overrideSupertypePreparer(state));
     checkTypeParameterNullnessForOverridingMethodReturnType(
         tree, overriddenMethodType, overriddenMethodUnannotated, state, visitor);
     checkTypeParameterNullnessForOverridingMethodParameterType(
@@ -3311,11 +3311,8 @@ public final class GenericsChecks {
       Symbol.MethodSymbol overriddenMethod,
       VisitorState state) {
     Type typeForSymbol = getTypeForSymbol(overridingMethod.owner, state);
-    CodeAnnotationInfo annotationInfo = CodeAnnotationInfo.instance(state.context);
     Type declarationType =
-        annotationInfo.isSymbolUnannotated(overriddenMethod, config, handler)
-            ? UnspecifiedNullness.markMethodType(overriddenMethod.type, state, config)
-            : overriddenMethod.type;
+        UnspecifiedNullness.prepareMethodType(overriddenMethod, state, config, handler);
     Type substitutedMethodType =
         TypeSubstitutionUtils.memberType(
             state.getTypes(),
@@ -3323,7 +3320,7 @@ public final class GenericsChecks {
             overriddenMethod,
             declarationType,
             config,
-            overrideSupertypePreparer(state, annotationInfo));
+            overrideSupertypePreparer(state));
     Type.MethodType methodType = substitutedMethodType.asMethodType();
     Type.MethodType modeledMethodType =
         handler.onOverrideMethodType(overriddenMethod, methodType, state, null);
@@ -3337,20 +3334,16 @@ public final class GenericsChecks {
   }
 
   /**
-   * Returns a function that marks unspecified nullness in supertype clauses for override checking.
+   * Returns a function that prepares supertype clauses for nullness substitution in overrides.
    *
    * @param state the visitor state for the override
-   * @param annotationInfo the null-marked scopes for the current compilation
    * @return a function that receives a declaring class or interface and its declared supertype. It
-   *     marks unspecified components of the supertype when the declaration is null-unmarked and
-   *     otherwise returns the declared supertype directly.
+   *     prepares its components using the declaring class's scope.
    */
-  private BiFunction<Symbol.ClassSymbol, Type, Type> overrideSupertypePreparer(
-      VisitorState state, CodeAnnotationInfo annotationInfo) {
+  private BiFunction<Symbol.ClassSymbol, Type, Type> overrideSupertypePreparer(VisitorState state) {
     return (declaringClass, declaredSupertype) ->
-        annotationInfo.isClassNullAnnotated(declaringClass, config, handler)
-            ? declaredSupertype
-            : UnspecifiedNullness.markSupertype(declaringClass, declaredSupertype, state, config);
+        UnspecifiedNullness.prepareSupertype(
+            declaringClass, declaredSupertype, state, config, handler);
   }
 
   /**

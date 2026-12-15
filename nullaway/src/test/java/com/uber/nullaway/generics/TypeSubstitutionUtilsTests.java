@@ -25,6 +25,7 @@ import com.sun.tools.javac.code.Type;
 import com.sun.tools.javac.util.Name;
 import com.uber.nullaway.Config;
 import com.uber.nullaway.NullAway;
+import com.uber.nullaway.handlers.Handler;
 import com.uber.nullaway.libmodel.NestedAnnotationInfo.TypePathEntry;
 import com.uber.nullaway.librarymodel.NestedTypePathUpdater;
 import java.util.Map;
@@ -90,6 +91,60 @@ public class TypeSubstitutionUtilsTests {
         .doTest();
   }
 
+  @Test
+  public void overrideDeclarationsShareTypeVariableBoundProof() {
+    CompilationTestHelper.newInstance(OverrideBoundChecker.class, getClass())
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.List;
+            import org.jspecify.annotations.NullMarked;
+            @NullMarked
+            interface Test<T> {
+              List<T> first();
+              List<T> second();
+            }
+            """)
+        .doTest();
+  }
+
+  /**
+   * Observes bound model lookups while preparing distinct declarations that use the same formal.
+   */
+  @BugPattern(summary = "Checks reuse of an override bound proof", severity = SUGGESTION)
+  public static final class OverrideBoundChecker extends BugChecker
+      implements BugChecker.ClassTreeMatcher {
+    private final Config config =
+        new NullAway(ErrorProneFlags.fromMap(Map.of("NullAway:OnlyNullMarked", "true")))
+            .getConfig();
+    private int boundLookups;
+
+    @Override
+    public Description matchClass(ClassTree tree, VisitorState state) {
+      Handler handler =
+          new Handler() {
+            @Override
+            public boolean onOverrideClassTypeVariableUpperBound(String className, int index) {
+              boundLookups++;
+              return true;
+            }
+          };
+      for (var member : tree.getMembers()) {
+        if (member instanceof MethodTree method) {
+          Type prepared =
+              UnspecifiedNullness.prepareMethodType(
+                  ASTHelpers.getSymbol(method), state, config, handler);
+          assertThat(
+                  GenericsUtils.isAnnotatedAsNonNull(
+                      prepared.getReturnType().getTypeArguments().head, config))
+              .isFalse();
+        }
+      }
+      assertThat(boundLookups).isEqualTo(1);
+      return NO_MATCH;
+    }
+  }
+
   /**
    * Checks that root positions stay unmarked, marked declarations are reused, and a model that
    * specifies a wildcard bound's nullness displaces the marker.
@@ -97,21 +152,25 @@ public class TypeSubstitutionUtilsTests {
   @BugPattern(summary = "Checks unspecified declaration nullness", severity = SUGGESTION)
   public static final class UnspecifiedDeclarationChecker extends BugChecker
       implements BugChecker.MethodTreeMatcher, BugChecker.ClassTreeMatcher {
-    private final Config config =
-        new NullAway(ErrorProneFlags.fromMap(Map.of("NullAway:OnlyNullMarked", "true")))
-            .getConfig();
+    private final NullAway nullAway =
+        new NullAway(ErrorProneFlags.fromMap(Map.of("NullAway:OnlyNullMarked", "true")));
+    private final Config config = nullAway.getConfig();
 
     @Override
     public Description matchClass(ClassTree tree, VisitorState state) {
       if (tree.getSimpleName().contentEquals("Clauses")) {
         Symbol.ClassSymbol declaringClass = ASTHelpers.getSymbol(tree);
         for (Type clause : declaringClass.getInterfaces()) {
-          Type marked = UnspecifiedNullness.markSupertype(declaringClass, clause, state, config);
+          Type marked =
+              UnspecifiedNullness.prepareSupertype(
+                  declaringClass, clause, state, config, nullAway.getHandler());
           Type copy =
               new Type.ClassType(clause.getEnclosingType(), clause.getTypeArguments(), clause.tsym);
           assertThat(marked.tsym).isSameInstanceAs(clause.tsym);
           assertThat(UnspecifiedNullness.isUnspecified(marked.getTypeArguments().head)).isTrue();
-          assertThat(UnspecifiedNullness.markSupertype(declaringClass, copy, state, config))
+          assertThat(
+                  UnspecifiedNullness.prepareSupertype(
+                      declaringClass, copy, state, config, nullAway.getHandler()))
               .isSameInstanceAs(marked);
         }
       }
@@ -120,8 +179,10 @@ public class TypeSubstitutionUtilsTests {
 
     @Override
     public Description matchMethod(MethodTree tree, VisitorState state) {
-      Type declaration = ASTHelpers.getSymbol(tree).type;
-      Type first = UnspecifiedNullness.markMethodType(declaration, state, config);
+      Symbol.MethodSymbol method = ASTHelpers.getSymbol(tree);
+      Type declaration = method.type;
+      Type first =
+          UnspecifiedNullness.prepareMethodType(method, state, config, nullAway.getHandler());
       Type returnType = first.getReturnType();
       if (tree.getName().toString().startsWith("root")) {
         assertWithMessage("nullness at the root of %s", tree.getName())
@@ -134,7 +195,8 @@ public class TypeSubstitutionUtilsTests {
       }
       assertThat(UnspecifiedNullness.isUnspecified(returnType.getTypeArguments().head)).isTrue();
       if (tree.getName().contentEquals("reused")) {
-        assertThat(UnspecifiedNullness.markMethodType(declaration, state, config))
+        assertThat(
+                UnspecifiedNullness.prepareMethodType(method, state, config, nullAway.getHandler()))
             .isSameInstanceAs(first);
       } else {
         checkModeledWildcard(returnType, declaration.getReturnType(), state);
