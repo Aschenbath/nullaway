@@ -3477,8 +3477,15 @@ public final class GenericsChecks {
     if (handler.onOverrideMethodTypeVariableUpperBound(overriddenMethod, typeVarIndex, state)) {
       return true;
     }
-    // javac can lose an explicit operator on the declared bound and leave the substituted
-    // argument's annotation in its place.
+    // Member-type substitution (asMemberOf) can strip type-use @Nullable from a concrete method
+    // type-variable bound while leaving the bound type itself (e.g. Object). For example,
+    //   interface Foo { <T extends @Nullable Object> void bar(T arg); }
+    //   class Baz implements Foo { public <T extends @Nullable Object> void bar(T arg) {} }
+    // After substitution the bound may look like plain Object with no annotation mirrors.
+    // Without consulting the original declaration we would treat the overridden bound as
+    // non-null and report a false positive on the matching @Nullable override.
+    // Check the declaration first because javac can also leave the substituted argument's
+    // annotation in place of an explicit operator on the declared bound.
     List<Symbol.TypeVariableSymbol> originalTypeParams = overriddenMethod.getTypeParameters();
     Type originalBound =
         (Type) ((TypeVariable) originalTypeParams.get(typeVarIndex).asType()).getUpperBound();
