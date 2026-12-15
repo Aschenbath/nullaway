@@ -374,8 +374,15 @@ public class TypeSubstitutionUtilsTests {
   }
 
   /**
-   * Checks that root positions stay unmarked, marked declarations are reused, and a model that
-   * specifies a wildcard bound's nullness displaces the marker.
+   * Checks how declarations with unspecified nullness are prepared and reused. The class {@code
+   * Clauses} checks marking and reuse of supertype clauses. Methods whose names start with {@code
+   * root} check that the return type's root stays unmarked. The method {@code reused} checks reuse
+   * of a prepared method signature.
+   *
+   * <p>Every other method exercises library models on a bare wildcard in an unmarked signature. Use
+   * a return type like {@code Box<?>} with {@code Box<T extends List<String>>}. The first argument
+   * must be a bare wildcard whose formal bound has exactly one type argument, so the checker can
+   * test both a valid and an invalid path into that bound.
    */
   @BugPattern(summary = "Checks unspecified declaration nullness", severity = SUGGESTION)
   public static final class UnspecifiedDeclarationChecker extends BugChecker
@@ -421,7 +428,10 @@ public class TypeSubstitutionUtilsTests {
         }
         return NO_MATCH;
       }
-      assertThat(UnspecifiedNullness.isUnspecified(returnType.getTypeArguments().head)).isTrue();
+      assertWithMessage(
+              "marker on the first argument of %s returned by %s", returnType, tree.getName())
+          .that(UnspecifiedNullness.isUnspecified(returnType.getTypeArguments().head))
+          .isTrue();
       if (tree.getName().contentEquals("reused")) {
         assertThat(
                 UnspecifiedNullness.prepareMethodType(method, state, config, nullAway.getHandler()))
@@ -432,7 +442,9 @@ public class TypeSubstitutionUtilsTests {
       return NO_MATCH;
     }
 
-    /** Checks that a model of the bound displaces its default at the modeled position only. */
+    /**
+     * Checks that a library model displaces the unspecified nullness marker only where it applies.
+     */
     private void checkModeledWildcard(
         Type returnType, Type originalReturnType, VisitorState state) {
       TypePathEntry typeArgument = new TypePathEntry(TYPE_ARGUMENT, 0);
@@ -442,9 +454,11 @@ public class TypeSubstitutionUtilsTests {
           (Type.WildcardType) originalReturnType.getTypeArguments().head;
       Type.WildcardType markedWildcard = (Type.WildcardType) returnType.getTypeArguments().head;
       Type.WildcardType copiedWildcard =
-          TypeSubstitutionUtils.replaceUnboundedWildcardUpperBound(
-              markedWildcard, originalWildcard.bound.getUpperBound());
-      assertThat(UnspecifiedNullness.isUnspecified(copiedWildcard)).isTrue();
+          TypeSubstitutionUtils.replaceImplicitWildcardUpperBound(
+              markedWildcard, markedWildcard.bound, originalWildcard.bound.getUpperBound());
+      assertWithMessage("marker after replacing the implicit upper bound of %s", markedWildcard)
+          .that(UnspecifiedNullness.isUnspecified(copiedWildcard))
+          .isTrue();
       Type.WildcardType explicitWildcard =
           new Type.WildcardType(
               originalWildcard.bound.getUpperBound(), BoundKind.EXTENDS, originalWildcard.tsym);
@@ -452,16 +466,19 @@ public class TypeSubstitutionUtilsTests {
           (Type.WildcardType)
               TypeSubstitutionUtils.restoreExplicitNullabilityAnnotations(
                   markedWildcard, explicitWildcard, state.getTypes(), config);
-      assertThat(UnspecifiedNullness.isUnspecified(restoredWildcard.getExtendsBound())).isTrue();
+      assertWithMessage("marker after restoring %s onto %s", markedWildcard, explicitWildcard)
+          .that(UnspecifiedNullness.isUnspecified(restoredWildcard.getExtendsBound()))
+          .isTrue();
       for (ImmutableList<TypePathEntry> path :
           ImmutableList.of(
               ImmutableList.of(typeArgument), ImmutableList.of(typeArgument, wildcardBound))) {
         Type modeled = NestedTypePathUpdater.addAnnotation(returnType, path, nullable);
         Type.WildcardType wildcard = (Type.WildcardType) modeled.getTypeArguments().head;
-        assertWithMessage("unspecified bound after applying model at %s", path)
+        assertWithMessage("marker on %s after applying a model at %s", wildcard, path)
             .that(UnspecifiedNullness.isUnspecified(wildcard))
             .isFalse();
-        assertThat(GenericsUtils.isAnnotatedAsNullable(wildcard.bound.getUpperBound(), config))
+        assertWithMessage("nullable upper bound of %s after applying a model at %s", wildcard, path)
+            .that(GenericsUtils.isAnnotatedAsNullable(wildcard.bound.getUpperBound(), config))
             .isTrue();
         assertThat(wildcard.getAnnotationMirrors())
             .containsExactlyElementsIn(originalWildcard.getAnnotationMirrors());
@@ -475,13 +492,19 @@ public class TypeSubstitutionUtilsTests {
       Type modeledNested =
           NestedTypePathUpdater.addAnnotation(
               returnType, ImmutableList.of(typeArgument, wildcardBound, typeArgument), nullable);
-      assertThat(UnspecifiedNullness.isUnspecified(modeledNested.getTypeArguments().head)).isTrue();
+      assertWithMessage("marker after modeling a nested type argument of %s", returnType)
+          .that(UnspecifiedNullness.isUnspecified(modeledNested.getTypeArguments().head))
+          .isTrue();
       Type captured = state.getTypes().capture(returnType);
       Type modeledCapture =
           NestedTypePathUpdater.addAnnotation(captured, ImmutableList.of(typeArgument), nullable);
       Type.CapturedType capture = (Type.CapturedType) modeledCapture.getTypeArguments().head;
-      assertThat(UnspecifiedNullness.isUnspecified(capture.wildcard)).isFalse();
-      assertThat(GenericsUtils.isAnnotatedAsNullable(capture.getUpperBound(), config)).isTrue();
+      assertWithMessage("wildcard marker after modeling the capture in %s", captured)
+          .that(UnspecifiedNullness.isUnspecified(capture.wildcard))
+          .isFalse();
+      assertWithMessage("nullable upper bound after modeling the capture in %s", captured)
+          .that(GenericsUtils.isAnnotatedAsNullable(capture.getUpperBound(), config))
+          .isTrue();
     }
   }
 
@@ -612,7 +635,7 @@ public class TypeSubstitutionUtilsTests {
   }
 
   @Test
-  public void replaceUnboundedWildcardUpperBoundDoesNotMutateFormalTypeVariable() {
+  public void replaceImplicitWildcardUpperBoundDoesNotMutateFormalTypeVariable() {
     CompilationTestHelper.newInstance(TypeCopyIsolationChecker.class, getClass())
         .addSourceLines(
             "Test.java",
@@ -855,8 +878,10 @@ public class TypeSubstitutionUtilsTests {
      */
     private static void checkUnboundedWildcardReplacement(TestTypeContext context) {
       Type.WildcardType updatedWildcard =
-          TypeSubstitutionUtils.replaceUnboundedWildcardUpperBound(
-              context.unboundedWildcard(), context.updatedUpperBound());
+          TypeSubstitutionUtils.replaceImplicitWildcardUpperBound(
+              context.unboundedWildcard(),
+              context.formalTypeVariable(),
+              context.updatedUpperBound());
       assertThat(context.formalTypeVariable().getUpperBound())
           .isSameInstanceAs(context.originalUpperBound());
       assertThat(updatedWildcard).isNotSameInstanceAs(context.unboundedWildcard());

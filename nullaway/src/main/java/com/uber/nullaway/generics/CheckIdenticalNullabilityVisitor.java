@@ -253,7 +253,7 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
       return true;
     }
     Type rhsComponentType = rhsArrayType.getComponentType();
-    return haveIdenticalNullability(lhsComponentType, rhsComponentType);
+    return haveCompatibleNullability(lhsComponentType, rhsComponentType);
   }
 
   @Override
@@ -326,14 +326,14 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
         return true;
       }
     }
-    return haveIdenticalNullability(lhsTypeArgument, rhsTypeArgument);
+    return haveCompatibleNullability(lhsTypeArgument, rhsTypeArgument);
   }
 
   /**
    * Returns whether the two types have compatible nested nullability and either match at the top
    * level or have unspecified top-level nullness on either side.
    */
-  private boolean haveIdenticalNullability(Type lhsType, Type rhsType) {
+  private boolean haveCompatibleNullability(Type lhsType, Type rhsType) {
     boolean isLHSNullableAnnotated = genericsChecks.isNullableAnnotated(lhsType);
     boolean isRHSNullableAnnotated = genericsChecks.isNullableAnnotated(rhsType);
     if (isLHSNullableAnnotated != isRHSNullableAnnotated

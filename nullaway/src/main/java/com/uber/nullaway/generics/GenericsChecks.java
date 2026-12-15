@@ -3211,6 +3211,10 @@ public final class GenericsChecks {
    * Checks that type parameter nullability is consistent between an overriding method and the
    * corresponding overridden method.
    *
+   * <p>Call this method only in JSpecify mode. Pass a signature from {@link
+   * #getModeledOverriddenMethodTypes} so the comparison can recognize unspecified components
+   * inherited from unmarked declarations.
+   *
    * <p>Nested parameter and return types are checked using the nullness of their individual type
    * components. Method type-variable bounds are checked only for marked overridden methods.
    *

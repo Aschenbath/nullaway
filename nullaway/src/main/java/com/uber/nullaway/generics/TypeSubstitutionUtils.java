@@ -219,27 +219,6 @@ public class TypeSubstitutionUtils {
   }
 
   /**
-   * Returns a copy of an unbounded wildcard with a new implicit upper bound.
-   *
-   * <p>The copy stores {@code upperBound} on a copy of the formal type variable to which the
-   * wildcard is passed, which javac records in {@link Type.WildcardType#bound}. Both the wildcard
-   * and that type variable are copied, so the wildcard remains unbounded and shared javac types are
-   * not mutated.
-   *
-   * @param wildcard the unbounded wildcard to copy
-   * @param upperBound the new implicit upper bound
-   * @return the copied wildcard
-   */
-  public static Type.WildcardType replaceUnboundedWildcardUpperBound(
-      Type.WildcardType wildcard, Type upperBound) {
-    Verify.verify(wildcard.kind == BoundKind.UNBOUND, "wildcard must be unbounded");
-    Type.TypeVar formalTypeVariable =
-        Verify.verifyNotNull(
-            wildcard.bound, "unbounded wildcard has no corresponding formal type variable");
-    return replaceUnboundedWildcardUpperBound(wildcard, formalTypeVariable, upperBound);
-  }
-
-  /**
    * Returns a copy of an unbounded wildcard with its {@code bound} field set to a copy of {@code
    * typeVariable} with {@code upperBound} as its upper bound.
    *
