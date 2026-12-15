@@ -158,8 +158,11 @@ public class ClassDeclarationNullnessAnnotUtils {
       DEFAULT
     }
 
-    /** Describes a type using interned identifiers for its component types. */
-    private record Shape(Object head, Operator operator, List<Integer> components) {}
+    /**
+     * Describes a type using interned identifiers for its components. A null head represents {@link
+     * Type#noType}, the absent enclosing type of a top-level class.
+     */
+    private record Shape(@Nullable Object head, Operator operator, List<Integer> components) {}
 
     private final Config config;
     private final IdentityHashMap<Type, Integer> byIdentity = new IdentityHashMap<>();
@@ -185,7 +188,7 @@ public class ClassDeclarationNullnessAnnotUtils {
     private Shape shape(Type type) {
       Operator operator = operator(type);
       if (type instanceof Type.CapturedType) {
-        // A capture is a fresh variable and can have recursive bounds.
+        // Detached copies can share a symbol but have different, possibly recursive bounds.
         return new Shape(Equivalence.identity().wrap(type), operator, List.of());
       }
       if (type instanceof Type.IntersectionClassType intersection) {
@@ -208,7 +211,7 @@ public class ClassDeclarationNullnessAnnotUtils {
       if (type instanceof Type.WildcardType wildcard) {
         return new Shape(wildcard.kind, operator, List.of(id(wildcard.type)));
       }
-      return new Shape(type.tsym == null ? type.getTag() : type.tsym, operator, List.of());
+      return new Shape(type.tsym, operator, List.of());
     }
 
     /** Distinguishes the operators used by override substitution and comparison. */

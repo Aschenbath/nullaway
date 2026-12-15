@@ -380,18 +380,17 @@ public class GenericsUtils {
             || !upperBound.tsym.equals(declaredUpperBound.tsym))) {
       return upperBound;
     }
-    Type declarationUpperBound = formalTypeVar.getUpperBound();
     boolean upperBoundHasExplicitNullnessAnnotation = hasNullnessAnnotation(upperBound, config);
     // An explicit @NonNull declaration bound narrows the computed bound. A nullable declaration
     // bound only permits nullable instantiations, so it is fallback information and must not widen
     // an already-qualified computed bound.
     boolean restoreDeclaration =
-        isAnnotatedAsNonNull(declarationUpperBound, config)
+        isAnnotatedAsNonNull(declaredUpperBound, config)
             || !upperBoundHasExplicitNullnessAnnotation;
     if (restoreDeclaration) {
       upperBound =
           TypeSubstitutionUtils.restoreExplicitNullabilityAnnotations(
-              declarationUpperBound, upperBound, state.getTypes(), config);
+              declaredUpperBound, upperBound, state.getTypes(), config);
       upperBoundHasExplicitNullnessAnnotation = hasNullnessAnnotation(upperBound, config);
     }
     if (upperBoundIsNullable(formalTypeVar.asElement(), config, handler, state)

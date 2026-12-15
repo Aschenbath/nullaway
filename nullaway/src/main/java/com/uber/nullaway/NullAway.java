@@ -1048,8 +1048,9 @@ public class NullAway extends BugChecker
                 ? null
                 : modeledOverriddenMethodType.getParameterTypes().get(i);
         if (modeledParameterType != null
-            && Nullness.hasNullableAnnotation(
-                modeledParameterType.getAnnotationMirrors().stream(), config)) {
+            && genericsChecks
+                .getModeledOverrideParameterNullness(modeledParameterType, state)
+                .equals(Nullness.NULLABLE)) {
           paramNullness = Nullness.NULLABLE;
         } else if (isVarargsPosition(overriddenMethod, i)) {
           // For a varargs position, we need to check if the array itself is @Nullable
@@ -1059,22 +1060,11 @@ public class NullAway extends BugChecker
                   : Nullness.NONNULL;
         } else if (Nullness.paramHasNullableAnnotation(overriddenMethod, i, config)) {
           paramNullness = Nullness.NULLABLE;
-        } else if (modeledParameterType != null) {
-          paramNullness =
-              genericsChecks.getModeledOverrideParameterNullness(modeledParameterType, state);
         } else if (config.isJSpecifyMode()) {
-          // Check if the parameter type is a type variable and the corresponding generic type
-          // argument is @Nullable
-          if (memberReferenceTree != null || lambdaExpressionTree != null) {
-            paramNullness =
-                genericsChecks.getGenericMethodParameterNullness(
-                    i, overriddenMethod, functionalInterfaceType, state);
-          } else {
-            // Use the enclosing class of the overriding method to find generic type arguments
-            paramNullness =
-                genericsChecks.getGenericMethodParameterNullness(
-                    i, overriddenMethod, overridingParamSymbols.get(i).owner.owner, state);
-          }
+          // Only lambdas and method references need substitution through the functional interface.
+          paramNullness =
+              genericsChecks.getGenericMethodParameterNullness(
+                  i, overriddenMethod, functionalInterfaceType, state);
         } else {
           paramNullness = Nullness.NONNULL;
         }

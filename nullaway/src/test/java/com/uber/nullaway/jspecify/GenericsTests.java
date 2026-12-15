@@ -936,6 +936,31 @@ public class GenericsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void methodReferencesIgnoreTypeArgumentNullnessOutsideJSpecifyMode() {
+    makeHelperWithoutJSpecifyMode()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import org.jspecify.annotations.Nullable;
+            class Test {
+              interface Consumer<T extends @Nullable Object> { void put(T value); }
+              interface Supplier<T extends @Nullable Object> { T get(); }
+              static void consume(String value) {}
+              static @Nullable String supply() { return null; }
+              Consumer<@Nullable String> acceptsNonNullParameter() {
+                return Test::consume;
+              }
+              Supplier<@Nullable String> rejectsNullableReturn() {
+                // BUG: Diagnostic contains: referenced method returns @Nullable
+                return Test::supply;
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void testForLambdasInAnAssignmentWithoutJSpecifyMode() {
     makeHelperWithoutJSpecifyMode()
         .addSourceLines(
@@ -2954,7 +2979,8 @@ public class GenericsTests extends NullAwayTestsBase {
                 Box<T> nonNullIntersection();
                 Box<U> nullableIntersection();
               }
-              interface Permissive<T extends @Nullable Object> {
+              interface Permissive<T extends @Nullable Object, U extends T> {
+                Box<U> dependentNullableBound();
                 Box<T> nullableBound();
                 Box<@NonNull T> explicitUse();
               }
@@ -2965,7 +2991,7 @@ public class GenericsTests extends NullAwayTestsBase {
                 @NullMarked Box<U> explicitUnmarkedBound();
               }
               @NullUnmarked
-              interface Mid extends Strict<String, String>, Explicit<String>, Permissive<String>,
+              interface Mid extends Strict<String, String>, Explicit<String>, Permissive<String, String>,
                   Legacy<String, String>, Intersections<Value, Value> {}
               abstract static class Impl implements Mid {
                 // BUG: Diagnostic contains: mismatched type parameter nullability
@@ -2978,6 +3004,7 @@ public class GenericsTests extends NullAwayTestsBase {
                 @Override public abstract void put(Box<@Nullable String> value);
                 // BUG: Diagnostic contains: mismatched type parameter nullability
                 @Override public abstract Box<@Nullable String> explicitBound();
+                @Override public abstract Box<@Nullable String> dependentNullableBound();
                 @Override public abstract Box<@Nullable String> nullableBound();
                 // BUG: Diagnostic contains: mismatched type parameter nullability
                 @Override public abstract Box<@Nullable String> explicitUse();

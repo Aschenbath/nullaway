@@ -308,6 +308,11 @@ public class GenericInheritanceTests extends NullAwayTestsBase {
                   throw new RuntimeException();
                 }
               }
+              interface Parent<T> { Object get(); }
+              static abstract class RawParent implements Parent {
+                // BUG: Diagnostic contains: method returns @Nullable
+                @Override public abstract @org.jspecify.annotations.Nullable Object get();
+              }
               static class Raw extends B {
                 @Override
                 public Object accept(A a) {

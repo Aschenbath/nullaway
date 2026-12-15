@@ -235,10 +235,8 @@ final class UnspecifiedNullness extends Type.StructuralTypeMapping<Boolean> {
 
   /** Follows bound roots only. Nested type arguments do not establish root null exclusivity. */
   private boolean boundExcludesNull(Type bound, boolean boundUnmarked) {
-    if (bound instanceof Type.IntersectionClassType intersection) {
-      return intersection.getExplicitComponents().stream()
-          .anyMatch(component -> boundExcludesNull(component, boundUnmarked));
-    }
+    // Intersection bounds consist of classes and interfaces. The annotation checks already
+    // require every component to be nullable or any one to be non-null, respectively.
     if (GenericsUtils.isAnnotatedAsNullable(bound, config)) {
       return false;
     }

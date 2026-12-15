@@ -57,7 +57,7 @@ public class OverrideInheritanceTests extends NullAwayTestsBase {
   }
 
   @Test
-  public void topLevelReturnUsesTheSelectedInheritedSignature() {
+  public void topLevelNullnessUsesTheSelectedInheritedSignature() {
     makeTestHelperWithArgs(
             JSpecifyJavacConfig.withJSpecifyModeArgs(
                 List.of("-XepOpt:NullAway:OnlyNullMarked=true")))
@@ -70,12 +70,20 @@ public class OverrideInheritanceTests extends NullAwayTestsBase {
             import org.jspecify.annotations.NullUnmarked;
             @NullMarked
             class Test {
-              interface Root<T extends @Nullable Object> { T get(); }
+              interface Root<T extends @Nullable Object> {
+                T get();
+                void put(T value);
+              }
               @NullUnmarked interface U extends Root<String> {}
-              interface NullableView extends Root<@Nullable String> {}
-              interface NonNullView extends Root<@NonNull String> {}
+              interface Forward<T extends @Nullable Object> extends Root<T> {}
+              interface NullableView extends Forward<@Nullable String> {}
+              interface NonNullView extends Forward<@NonNull String> {}
               abstract static class Compatible implements U, NullableView {
                 @Override public abstract @Nullable String get();
+              }
+              abstract static class NarrowerParameter implements NonNullView, NullableView {
+                // BUG: Diagnostic contains: parameter value is @NonNull, but parameter in superclass method
+                @Override public abstract void put(String value);
               }
               abstract static class Incompatible implements NullableView, NonNullView {
                 // BUG: Diagnostic contains: method returns @Nullable, but superclass method
@@ -116,6 +124,58 @@ public class OverrideInheritanceTests extends NullAwayTestsBase {
                 public abstract Box<@Nullable String> apply(
                     Box<@Nullable String> value);
               }
+              abstract static class ParameterFirst implements ParameterContract, ReturnContract {
+                @Override
+                public abstract Box<@Nullable String> apply(
+                    // BUG: Diagnostic contains: mismatched type parameter nullability
+                    Box<@Nullable String> value);
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void checksLaterViewsOnlyAfterCompatibleMethodBounds() {
+    makeTestHelperWithArgs(
+            JSpecifyJavacConfig.withJSpecifyModeArgs(
+                List.of("-XepOpt:NullAway:OnlyNullMarked=true")))
+        .addSourceLines(
+            "Test.java",
+            """
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            @NullMarked
+            class Test {
+              interface Root<T extends @Nullable Object> {
+                <U extends T> void bound(U value);
+                <U extends T> void boundOrParameter(U value, T other);
+                <U> void erased(U value, T other);
+                java.util.List<T> rawReturn(T other);
+              }
+              interface Free<T extends @Nullable Object> extends Root<T> {}
+              interface Projected<T extends @Nullable Object>
+                  extends Root<@NonNull T> {}
+              abstract static class Projection<T extends @Nullable Object>
+                  implements Free<T>, Projected<T> {
+                // BUG: Diagnostic contains: Method type variable U has a @Nullable upper bound
+                @Override public abstract <U extends T> void bound(U value);
+              }
+              interface Strict extends Root<String> {}
+              interface Permissive extends Root<@Nullable String> {}
+              abstract static class Impl implements Strict, Permissive {
+                // BUG: Diagnostic contains: Method type variable U has a non-null upper bound
+                @Override public abstract <U extends String> void bound(U value);
+                // BUG: Diagnostic contains: Method type variable U has a @Nullable upper bound
+                @Override public abstract <U extends @Nullable String> void boundOrParameter(
+                    U value, String other);
+                @Override public abstract void erased(Object value,
+                    // BUG: Diagnostic contains: parameter other is @NonNull, but parameter in superclass method
+                    String other);
+                // BUG: Diagnostic contains: parameter other is @NonNull, but parameter in superclass method
+                @Override public abstract java.util.List rawReturn(String other);
+              }
             }
             """)
         .doTest();
@@ -129,20 +189,20 @@ public class OverrideInheritanceTests extends NullAwayTestsBase {
         .addSourceLines(
             "Test.java",
             """
-            import org.jspecify.annotations.NonNull;
             import org.jspecify.annotations.Nullable;
             import org.jspecify.annotations.NullMarked;
-            import org.jspecify.annotations.NullUnmarked;
             @NullMarked
             class Test {
               interface Box<T extends @Nullable Object> {}
               interface Root<T extends @Nullable Object> { T get(); }
-              @NullUnmarked
-              interface U extends Root<Box<? extends String[]>> {}
-              interface M extends Root<Box<? extends @NonNull String[]>> {}
-              abstract static class Incompatible implements U, M {
+              interface NullableElements extends Root<Box<? extends @Nullable String[]>> {}
+              interface NonNullElements extends Root<Box<? extends String[]>> {}
+              abstract static class Incompatible implements NullableElements, NonNullElements {
                 // BUG: Diagnostic contains: mismatched type parameter nullability
                 @Override public abstract Box<? extends @Nullable String[]> get();
+              }
+              abstract static class Compatible implements NullableElements, NonNullElements {
+                @Override public abstract Box<? extends String[]> get();
               }
             }
             """)

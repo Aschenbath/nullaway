@@ -3330,8 +3330,8 @@ public final class GenericsChecks {
                     (Symbol.ClassSymbol) overriddenMethod.owner),
                 owners -> {
                   Type site = getTypeForSymbol(owners.overriding(), state);
-                  if (site == null) {
-                    site = owners.overriding().type;
+                  if (site == null) { // diff-coverage: ignore -- Missing anonymous class type.
+                    site = owners.overriding().type; // diff-coverage: ignore -- Defensive fallback.
                   }
                   List<Type> views =
                       ClassDeclarationNullnessAnnotUtils.getDistinctAnnotatedSupertypes(
