@@ -717,23 +717,44 @@ public final class GenericsChecks {
             errorMessage, analysis.buildDescription(memberReferenceTree), state, null));
   }
 
-  /** Reports a mismatch in the nested nullness of an override's return type. */
+  /**
+   * Reports a mismatch in the nested nullness of an override's return type.
+   *
+   * @param returnTypeAsSuper the overriding return type viewed as the overridden method's return
+   *     class or interface, or {@code null} unless both return types are declared types with
+   *     different class symbols
+   */
   private void reportInvalidOverridingMethodReturnTypeError(
       Tree methodTree,
       Type overriddenMethodReturnType,
       Type overridingMethodReturnType,
+      @Nullable Type returnTypeAsSuper,
       boolean overriddenMethodUnannotated,
       VisitorState state) {
     ErrorBuilder errorBuilder = analysis.getErrorBuilder();
+    String overriding = prettyTypeForError(overridingMethodReturnType, state);
+    String message;
+    if (returnTypeAsSuper != null) {
+      GenericTypePrettyPrintingVisitor printer =
+          new GenericTypePrettyPrintingVisitor(state, config);
+      message =
+          String.format(
+              "Method returns %s, which is a subtype of %s, but the overridden method returns %s."
+                  + " The type arguments have mismatched nullability.",
+              overriding,
+              returnTypeAsSuper.accept(printer, false),
+              overriddenMethodReturnType.accept(printer, false));
+    } else {
+      message =
+          "Method returns "
+              + overriding
+              + ", but overridden method returns "
+              + prettyOverriddenTypeForError(
+                  overriddenMethodReturnType, state, overriddenMethodUnannotated)
+              + ", which has mismatched type parameter nullability";
+    }
     ErrorMessage errorMessage =
-        new ErrorMessage(
-            ErrorMessage.MessageTypes.WRONG_OVERRIDE_RETURN_GENERIC,
-            "Method returns "
-                + prettyTypeForError(overridingMethodReturnType, state)
-                + ", but overridden method returns "
-                + prettyOverriddenTypeForError(
-                    overriddenMethodReturnType, state, overriddenMethodUnannotated)
-                + ", which has mismatched type parameter nullability");
+        new ErrorMessage(ErrorMessage.MessageTypes.WRONG_OVERRIDE_RETURN_GENERIC, message);
     state.reportMatch(
         errorBuilder.createErrorDescription(
             errorMessage, analysis.buildDescription(methodTree), state, null));
@@ -4740,18 +4761,26 @@ public final class GenericsChecks {
     if (overriddenMethodReturnType.isRaw() || overridingMethodReturnType.isRaw()) {
       return false;
     }
-    // allow covariant subtyping
-    if (!subtypeParameterNullability(
+    Type returnTypeAsSuper = null;
+    if (overriddenMethodReturnType instanceof Type.ClassType overriddenClass
+        && overridingMethodReturnType instanceof Type.ClassType
+        && !overriddenClass.tsym.equals(overridingMethodReturnType.tsym)) {
+      returnTypeAsSuper = visitor.mismatchedSupertype(overriddenClass, overridingMethodReturnType);
+      if (returnTypeAsSuper == null) {
+        return false;
+      }
+    } else if (subtypeParameterNullability(
         overriddenMethodReturnType, overridingMethodReturnType, state, visitor)) {
-      reportInvalidOverridingMethodReturnTypeError(
-          tree,
-          overriddenMethodReturnType,
-          overridingMethodReturnType,
-          overriddenMethodUnannotated,
-          state);
-      return true;
+      return false;
     }
-    return false;
+    reportInvalidOverridingMethodReturnTypeError(
+        tree,
+        overriddenMethodReturnType,
+        overridingMethodReturnType,
+        returnTypeAsSuper,
+        overriddenMethodUnannotated,
+        state);
+    return true;
   }
 
   /**

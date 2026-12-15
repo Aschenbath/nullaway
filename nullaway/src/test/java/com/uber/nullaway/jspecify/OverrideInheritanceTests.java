@@ -51,6 +51,11 @@ public class OverrideInheritanceTests extends NullAwayTestsBase {
                 // BUG: Diagnostic contains: mismatched type parameter nullability
                 @Override public abstract Box<@Nullable String> get();
               }
+              interface NullableChild extends Box<@Nullable String> {}
+              abstract static class CovariantReturn implements U, M {
+                // BUG: Diagnostic contains: Method returns NullableChild, which is a subtype of Box<@Nullable String>, but the overridden method returns Box<@NonNull String>
+                @Override public abstract NullableChild get();
+              }
             }
             """)
         .doTest();

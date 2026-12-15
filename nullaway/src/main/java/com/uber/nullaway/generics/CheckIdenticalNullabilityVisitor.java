@@ -173,20 +173,31 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
     if (lhsType.isIntersection()) {
       return handleIntersectionType((Type.IntersectionClassType) lhsType, rhsType);
     }
+    return mismatchedSupertype(lhsType, rhsType) == null;
+  }
+
+  /**
+   * Compares nested nullability after viewing the right-hand type as the left-hand class or
+   * interface.
+   *
+   * @param lhsType a non-intersection class or interface type
+   * @param rhsType the type to compare after resolving any wildcard or capture
+   * @return the substituted supertype used in the comparison if nullability differs, or {@code
+   *     null} if the types are compatible or the comparison is skipped
+   */
+  @Nullable Type mismatchedSupertype(Type.ClassType lhsType, Type rhsType) {
     Types types = state.getTypes();
-    // The base type of rhsType may be a subtype of lhsType's base type.  In such cases, we must
-    // compare lhsType against the supertype of rhsType with a matching base type.
     Type rhsTypeAsSuper =
         TypeSubstitutionUtils.asSuper(
             types, rhsType, (Symbol.ClassSymbol) lhsType.tsym, config, prepareSupertype);
     if (rhsTypeAsSuper == null) {
       // Surprisingly, this can in fact occur, in cases involving raw types.  See, e.g.,
       // GenericsTests#issue1082 and https://github.com/uber/NullAway/pull/1086. Bail out.
-      return true;
+      return null;
     }
     // bail out of checking raw types for now
     if (rhsTypeAsSuper.isRaw() || lhsType.isRaw()) {
-      return true;
+      return null;
     }
     List<Type> lhsTypeArguments = lhsType.getTypeArguments();
     List<Type> rhsTypeArguments = rhsTypeAsSuper.getTypeArguments();
@@ -224,7 +235,7 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
           i,
           lhsParameterization,
           rhsParameterization)) {
-        return false;
+        return rhsTypeAsSuper;
       }
     }
     // If there is an enclosing type (for non-static inner classes), its type argument nullability
@@ -232,7 +243,9 @@ public class CheckIdenticalNullabilityVisitor extends Types.DefaultTypeVisitor<B
     // object, which gets handled by the fallback visitType() method
     // We use rhsTypeAsSuper here rather than rhsType, since rhsType may be a captured type
     // variable, whose getEnclosingType() returns null.
-    return lhsType.getEnclosingType().accept(this, rhsTypeAsSuper.getEnclosingType());
+    return lhsType.getEnclosingType().accept(this, rhsTypeAsSuper.getEnclosingType())
+        ? null
+        : rhsTypeAsSuper;
   }
 
   /** Check identical nullability for every type in the intersection */

@@ -3092,6 +3092,39 @@ public class GenericsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void covariantOverrideLosesNullableTypeArgumentThroughNonNullBound() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import org.jspecify.annotations.NonNull;
+            import org.jspecify.annotations.Nullable;
+            interface Enumerable<T extends @Nullable Object> {
+              Enumerable<@Nullable T> defaultIfEmpty();
+            }
+            interface RawQueryable<T> extends Enumerable<T> {}
+            // The type argument in RawQueryable<T> also violates its bound (#1946).
+            interface Queryable<T extends @Nullable Object> extends RawQueryable<T> {
+              // BUG: Diagnostic contains: Method returns Queryable<@Nullable T>, which is a subtype of Enumerable<@NonNull T>, but the overridden method returns Enumerable<@Nullable T>. The type arguments have mismatched nullability.
+              @Override Queryable<@Nullable T> defaultIfEmpty();
+            }
+            interface ExplicitQueryable<T extends @Nullable Object> extends RawQueryable<@NonNull T> {
+              // BUG: Diagnostic contains: Method returns ExplicitQueryable<@Nullable T>, which is a subtype of Enumerable<@NonNull T>, but the overridden method returns Enumerable<@Nullable T>
+              @Override ExplicitQueryable<@Nullable T> defaultIfEmpty();
+            }
+            interface DirectQueryable<T extends @Nullable Object> extends Enumerable<T> {
+              @Override DirectQueryable<@Nullable T> defaultIfEmpty();
+            }
+            interface SameReturnClass extends Enumerable<String> {
+              // BUG: Diagnostic contains: Method returns Enumerable<String>, but overridden method returns Enumerable<@Nullable String>, which has mismatched type parameter nullability
+              @Override Enumerable<String> defaultIfEmpty();
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void covariantOverrideUsesScopeOfReturnSupertypeArguments() {
     makeHelper()
         .addSourceLines(
@@ -3109,6 +3142,7 @@ public class GenericsTests extends NullAwayTestsBase {
               @NullUnmarked interface UnmarkedChild extends Box<String> {}
               @NullUnmarked interface ExplicitChild extends Box<@NonNull String> {}
               interface MarkedChild extends Box<String> {}
+              interface NestedChild extends Box<Box<@Nullable String>> {}
 
               @NullUnmarked
               interface Legacy {
@@ -3119,6 +3153,7 @@ public class GenericsTests extends NullAwayTestsBase {
               }
               interface Marked {
                 Box<@Nullable String> fromUnmarkedClauseWithMarkedMethod();
+                Box<Box<String>> nestedArgument();
                 <T extends Box<String>> Box<@Nullable String> fromMarkedBound();
                 <T extends Box<String> & Tag> Box<@Nullable String> fromMarkedIntersection();
                 <T extends Box<@Nullable String> & Tag> Box<String> fromExplicitIntersection();
@@ -3129,10 +3164,12 @@ public class GenericsTests extends NullAwayTestsBase {
                 @Override public abstract UnmarkedChild fromUnmarkedClause();
                 @Override public abstract UnmarkedChild fromUnmarkedClauseWithMarkedMethod();
                 @Override public abstract Box<? extends UnmarkedChild> fromNestedUnmarkedClause();
-                // BUG: Diagnostic contains: mismatched type parameter nullability
+                // BUG: Diagnostic contains: Method returns ExplicitChild, which is a subtype of Box<@NonNull String>, but the overridden method returns Box<@Nullable String>
                 @Override public abstract ExplicitChild fromExplicitClause();
-                // BUG: Diagnostic contains: mismatched type parameter nullability
+                // BUG: Diagnostic contains: Method returns MarkedChild, which is a subtype of Box<@NonNull String>, but the overridden method returns Box<@Nullable String>
                 @Override public abstract MarkedChild fromMarkedClause();
+                // BUG: Diagnostic contains: Method returns NestedChild, which is a subtype of Box<@NonNull Box<@Nullable String>>, but the overridden method returns Box<@NonNull Box<@NonNull String>>
+                @Override public abstract NestedChild nestedArgument();
                 // BUG: Diagnostic contains: mismatched type parameter nullability
                 @Override public abstract <T extends Box<String>> T fromMarkedBound();
                 // BUG: Diagnostic contains: mismatched type parameter nullability
