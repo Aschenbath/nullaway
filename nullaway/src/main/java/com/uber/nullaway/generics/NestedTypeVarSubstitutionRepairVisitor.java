@@ -22,7 +22,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Restores actual-argument annotations for method variables without a full {@link
- * ConstraintSolver.Substitution}. See {@link
+ * ConstraintSolver.FullInferredType}. See {@link
  * GenericsChecks#restoreNestedNullabilityForTypeVarArguments} for the cases requiring repair.
  */
 final class NestedTypeVarSubstitutionRepairVisitor

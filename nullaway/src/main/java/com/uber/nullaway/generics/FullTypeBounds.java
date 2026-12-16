@@ -77,10 +77,7 @@ final class FullTypeBounds {
           InferenceVariable variable = new InferenceVariable(declaration, site);
           Bounds variableBounds =
               bounds.computeIfAbsent(variable, unused -> new Bounds(fresh.getUpperBound()));
-          Type javacInstantiation = javacInstantiations.get(declaration);
-          if (javacInstantiation != null) {
-            variableBounds.javacInstantiation = javacInstantiation;
-          }
+          variableBounds.javacInstantiation = javacInstantiations.get(declaration);
         });
   }
 
@@ -178,8 +175,7 @@ final class FullTypeBounds {
         // No lower or upper bound is available to infer nested nullability.
         return null;
       }
-      // Nullability transfer and merging make each lower bound compatible with the candidate:
-      // covariant nullability is joined, and invariant annotations must agree.
+
       List<Type> resolvedUpper =
           fromLower
               ? resolveBounds(collectedUpperBounds, nullability, resolving, completed)

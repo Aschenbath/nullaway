@@ -384,7 +384,7 @@ public final class ConstraintSolverImpl implements ConstraintSolver {
     for (InferenceVariable variable : inferenceVariables.values()) {
       Type substitution = substitutions.get(variable);
       if (substitution != null) {
-        result.put(variable, new Substitution(substitution));
+        result.put(variable, new FullInferredType(substitution));
       } else {
         Nullness nullness = topLevelNullness.get(variable);
         if (nullness != null) {

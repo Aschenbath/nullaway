@@ -3743,7 +3743,7 @@ public final class GenericsChecks {
             successResult.inferredTypesForSite(invocationTree);
         Set<Element> topLevelOnlyVariables = new LinkedHashSet<>();
         for (Type variable : forAllType.tvars) {
-          if (!(inferredTypes.get(variable.tsym) instanceof ConstraintSolver.Substitution)) {
+          if (!(inferredTypes.get(variable.tsym) instanceof ConstraintSolver.FullInferredType)) {
             topLevelOnlyVariables.add(variable.tsym);
           }
         }

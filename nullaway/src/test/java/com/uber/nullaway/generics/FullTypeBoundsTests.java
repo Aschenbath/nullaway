@@ -48,13 +48,13 @@ public class FullTypeBoundsTests {
               // Parameter roles select instantiation, lower, and upper types independently.
               // The capture and erroneous roles transform only the parameter carrying that role.
               // Unsupported inference with no established top-level qualifier has No result.
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void annotatedLower(List<@Nullable String> instantiation_lower) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void upperOnly(List<@Nullable String> instantiation_upper) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void variableEdges(List<@Nullable String> instantiation_lower_edges) {}
               // BUG: Diagnostic contains: No result
@@ -91,7 +91,7 @@ public class FullTypeBoundsTests {
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void noIncorporation(List<@Nullable String> instantiation_lower, List<U> dependency_upper) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void nestedDependency(List<@Nullable String> nested_instantiation_dependency_lower) {}
               // BUG: Diagnostic contains: No result
@@ -106,19 +106,19 @@ public class FullTypeBoundsTests {
               // BUG: Diagnostic contains: TopLevelOnly
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void incompatibleArrayUpper(@Nullable String[] instantiation_lower, String[] upper) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void compatibleArrayUpper(String[] instantiation_lower, @Nullable String[] upper) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void upperArrayMeet(@Nullable String[] instantiation_upper, String[] upper) {}
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void invariantArrays(List<String[]> instantiation_lower, List<@Nullable String[]> lower) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void supportedArrayArgument(List<String[]> instantiation_lower_nonNullArgument) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void subclassArrayArgumentProjection(StringArrays lower_nonNullArgument, List<String[]> instantiation) {}
               // BUG: Diagnostic contains: TopLevelOnly
@@ -130,22 +130,22 @@ public class FullTypeBoundsTests {
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void unresolvedEnclosing(Outer<String>.Inner instantiation_unresolvedEnclosing_lower) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void upperArrayMeetReversed(String[] instantiation_upper, @Nullable String[] upper) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void upperArrayBothNullable(@Nullable String[] instantiation_upper_nullableElement, @Nullable String[] upper) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void annotatedMetadata(@NonNull @Marker List<@Nullable String> instantiation_lower_marker) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void subclassProjection(Strings lower, List<@Nullable String> instantiation_upper) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void primitiveArray(int[] instantiation_lower) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void primitiveMatrix(int[][] instantiation_lower) {}
               // BUG: Diagnostic contains: TopLevelOnly
@@ -184,7 +184,7 @@ public class FullTypeBoundsTests {
               // BUG: Diagnostic contains: No result
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void enclosingLowerConflictReversed(Outer<String>.Inner instantiation_lower, Outer<@Nullable String>.Inner lower) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void provisionalAnnotations(List<String> lower_publish, List<@Nullable String> instantiation) {}
               // BUG: Diagnostic contains: No result
@@ -315,7 +315,7 @@ public class FullTypeBoundsTests {
               // Resolving T changes the array, deliberately failing the identity assertion.
               // BUG: Diagnostic contains: reuseAssertionFailure:
               static <T> void reuseAssertionFailure(T[] unchanged) {}
-              // BUG: Diagnostic contains: Substitution
+              // BUG: Diagnostic contains: FullInferredType
               static <T extends @Nullable Object, U extends @Nullable Object>
                   void afterAssertionFailure(List<@Nullable String> instantiation_lower) {}
             }
@@ -435,7 +435,7 @@ public class FullTypeBoundsTests {
       Map<InferenceVariable, ConstraintSolver.InferredType> solution = solver.solve();
       Map<InferenceVariable, Type> fullTypes = substitutions(solution);
       ConstraintSolver.InferredType result = solution.get(new InferenceVariable(t, tree));
-      if (result instanceof ConstraintSolver.Substitution) {
+      if (result instanceof ConstraintSolver.FullInferredType) {
         Type inferred = fullTypes.get(new InferenceVariable(t, tree));
         assertThat(inferred).isNotNull();
         assertWithMessage("Inferred type %s must match instantiation %s", inferred, instantiation)
@@ -486,7 +486,7 @@ public class FullTypeBoundsTests {
               TypeSubstitutionUtils.updateTypeWithInferredTypes(
                   instantiation,
                   ((Symbol) t).type,
-                  Map.of(t, new ConstraintSolver.Substitution(inferred)),
+                  Map.of(t, new ConstraintSolver.FullInferredType(inferred)),
                   state,
                   analysis.getConfig());
           assertWithMessage(
@@ -531,7 +531,7 @@ public class FullTypeBoundsTests {
             TypeSubstitutionUtils.updateTypeWithInferredTypes(
                 target,
                 ((Symbol) t).type,
-                Map.of(t, new ConstraintSolver.Substitution(instantiation)),
+                Map.of(t, new ConstraintSolver.FullInferredType(instantiation)),
                 state,
                 analysis.getConfig());
         Type.WildcardType uncheckedNested = (Type.WildcardType) unchecked.getTypeArguments().head;
@@ -545,8 +545,8 @@ public class FullTypeBoundsTests {
           .setMessage(
               result == null
                   ? "No result"
-                  : result instanceof ConstraintSolver.Substitution
-                      ? "Substitution"
+                  : result instanceof ConstraintSolver.FullInferredType
+                      ? "FullInferredType"
                       : "TopLevelOnly")
           .build();
     }
@@ -645,7 +645,7 @@ public class FullTypeBoundsTests {
       Map<InferenceVariable, Type> result = new LinkedHashMap<>();
       solution.forEach(
           (variable, inferred) -> {
-            if (inferred instanceof ConstraintSolver.Substitution substitution) {
+            if (inferred instanceof ConstraintSolver.FullInferredType substitution) {
               result.put(variable, substitution.type());
             }
           });

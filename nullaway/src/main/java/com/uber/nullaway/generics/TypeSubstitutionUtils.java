@@ -343,7 +343,7 @@ public class TypeSubstitutionUtils {
       for (Type.TypeVar tv : tvc.getMatches()) {
         typeVars.append(tv);
         ConstraintSolver.InferredType inferred = entry.getValue();
-        if (inferred instanceof ConstraintSolver.Substitution substitution) {
+        if (inferred instanceof ConstraintSolver.FullInferredType substitution) {
           inferredTypes.append(substitution.type());
         } else {
           ConstraintSolver.TopLevelOnly topLevelOnly = (ConstraintSolver.TopLevelOnly) inferred;

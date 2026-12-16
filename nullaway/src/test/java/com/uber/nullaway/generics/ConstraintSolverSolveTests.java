@@ -20,9 +20,9 @@ import com.sun.tools.javac.code.TypeTag;
 import com.uber.nullaway.NullAway;
 import com.uber.nullaway.NullAwayTestsBase;
 import com.uber.nullaway.Nullness;
+import com.uber.nullaway.generics.ConstraintSolver.FullInferredType;
 import com.uber.nullaway.generics.ConstraintSolver.InferenceVariable;
 import com.uber.nullaway.generics.ConstraintSolver.InferredType;
-import com.uber.nullaway.generics.ConstraintSolver.Substitution;
 import com.uber.nullaway.generics.ConstraintSolver.TopLevelOnly;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -231,8 +231,8 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
                       "true")));
       if (tree.getName().contentEquals("qualifiers")) {
         var config = analysis.getConfig();
-        InferredType nullable = new Substitution(method.getParameters().get(0).type);
-        InferredType nonNull = new Substitution(method.getParameters().get(1).type);
+        InferredType nullable = new FullInferredType(method.getParameters().get(0).type);
+        InferredType nonNull = new FullInferredType(method.getParameters().get(1).type);
         assertThat(nullable.topLevelNullness(config)).isEqualTo(Nullness.NULLABLE);
         assertThat(nonNull.topLevelNullness(config)).isEqualTo(Nullness.NONNULL);
         assertThat(new TopLevelOnly(Nullness.NULLABLE).topLevelNullness(config))
@@ -280,7 +280,8 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
       var result = solver.solve();
       assertThat(result).hasSize(declarations.size());
       for (Element declaration : declarations) {
-        Substitution inferred = (Substitution) result.get(new InferenceVariable(declaration, tree));
+        FullInferredType inferred =
+            (FullInferredType) result.get(new InferenceVariable(declaration, tree));
         Type expected = instantiations.get(declaration);
         assertWithMessage("Expected same type: %s and %s", inferred.type(), expected)
             .that(state.getTypes().isSameType(inferred.type(), expected))
@@ -323,7 +324,8 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         solver.addSubtypeConstraint(word, fresh.get(t), false);
         var nonNull = solver.solve();
         assertThat(nonNull).hasSize(3);
-        assertThat(nonNull.get(new InferenceVariable(t, tree))).isInstanceOf(Substitution.class);
+        assertThat(nonNull.get(new InferenceVariable(t, tree)))
+            .isInstanceOf(FullInferredType.class);
         assertThat(
                 nonNull.get(new InferenceVariable(t, tree)).topLevelNullness(analysis.getConfig()))
             .isEqualTo(Nullness.NONNULL);
@@ -336,7 +338,7 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         assertThat(after.get(new InferenceVariable(t, tree)).topLevelNullness(analysis.getConfig()))
             .isEqualTo(Nullness.NULLABLE);
         Type nested =
-            ((Substitution) after.get(new InferenceVariable(u, tree)))
+            ((FullInferredType) after.get(new InferenceVariable(u, tree)))
                 .type()
                 .getTypeArguments()
                 .head;
@@ -363,9 +365,11 @@ public class ConstraintSolverSolveTests extends NullAwayTestsBase {
         solver.addSubtypeConstraint(withArgument(box, fresh.get(t)), fresh.get(u), false);
       }
       Map<InferenceVariable, InferredType> result = solver.solve();
-      assertThat(result.get(new InferenceVariable(t, tree))).isNotInstanceOf(Substitution.class);
-      assertThat(result.get(new InferenceVariable(u, tree))).isNotInstanceOf(Substitution.class);
-      assertThat(result.get(new InferenceVariable(v, tree))).isInstanceOf(Substitution.class);
+      assertThat(result.get(new InferenceVariable(t, tree)))
+          .isNotInstanceOf(FullInferredType.class);
+      assertThat(result.get(new InferenceVariable(u, tree)))
+          .isNotInstanceOf(FullInferredType.class);
+      assertThat(result.get(new InferenceVariable(v, tree))).isInstanceOf(FullInferredType.class);
     }
 
     /** Checks that substitutions contain only class types, arrays, primitives, and {@code NONE}. */

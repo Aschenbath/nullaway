@@ -42,8 +42,8 @@ public interface ConstraintSolver {
    *
    * @param site the tree whose type arguments are inferred
    * @param typeVariables the declared type variables inferred at {@code site}
-   * @param javacInstantiations javac's inferred type arguments, keyed by declared variable; any
-   *     variable may be omitted and then receives at most a {@link TopLevelOnly} result. These
+   * @param javacInstantiations javac's inferred type arguments, keyed by declared type parameter;
+   *     any variable may be omitted and then receives at most a {@link TopLevelOnly} result. These
    *     types supply Java structure only; their nullness annotations are not used to generate
    *     inference constraints.
    * @return a map from each declared type variable to its fresh type variable for {@code site}
@@ -59,7 +59,7 @@ public interface ConstraintSolver {
   boolean containsInferenceVariable(Type type);
 
   /** An inferred type argument for one variable at a call site. */
-  sealed interface InferredType permits Substitution, TopLevelOnly {
+  sealed interface InferredType permits FullInferredType, TopLevelOnly {
     /** Returns NONNULL or NULLABLE for the type argument itself. */
     Nullness topLevelNullness(Config config);
   }
@@ -67,7 +67,7 @@ public interface ConstraintSolver {
   /**
    * An inferred type, such as {@code List<@Nullable String>}, containing no inference variables.
    */
-  record Substitution(Type type) implements InferredType {
+  record FullInferredType(Type type) implements InferredType {
     @Override
     public Nullness topLevelNullness(Config config) {
       return GenericsUtils.isAnnotatedAsNullable(type, config)
