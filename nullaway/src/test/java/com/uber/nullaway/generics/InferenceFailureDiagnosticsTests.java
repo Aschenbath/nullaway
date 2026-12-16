@@ -588,7 +588,7 @@ public class InferenceFailureDiagnosticsTests extends NullAwayTestsBase {
   }
 
   @Test
-  public void zeroParameterLambdaDoesNotPublishProvisionalVarTypes() {
+  public void zeroParameterLambdaPreservesInputNullness() {
     makeTestHelperWithArgs(
             JSpecifyJavacConfig.withJSpecifyModeArgs(
                 List.of("-XepOpt:NullAway:OnlyNullMarked=true")))
