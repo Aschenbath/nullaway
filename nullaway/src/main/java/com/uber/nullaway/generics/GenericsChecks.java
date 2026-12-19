@@ -178,7 +178,7 @@ public final class GenericsChecks {
    * @param tree the call expression
    * @param symbol javac's call symbol; anonymous classes use a synthetic forwarding constructor
    * @param declaredTypeParameters all method type parameters, or the class type parameters followed
-   *     by the constructor's when no explicit constructor type arguments are given
+   *     by the constructor's for a generic constructor invoked without explicit type arguments
    * @param explicitTypeArguments explicit method or constructor type arguments, not class arguments
    * @param attributedResult javac's result type for a method invocation, or the constructed type
    *     for a constructor call: {@code new Box<String>() {}} gives {@code Box<String>}, not the
