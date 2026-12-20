@@ -13,6 +13,7 @@ import com.google.errorprone.bugpatterns.BugChecker;
 import com.google.errorprone.matchers.Description;
 import com.google.errorprone.util.ASTHelpers;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.ReturnTree;
@@ -80,6 +81,10 @@ public class GenericInferencePerformanceTests {
                   var result = optional.orElseGet(Test::fallback);
                   return choice ? result : result;
                 });
+              }
+
+              @Nullable String useFallbackReturnedDirectlyFromLambda(Optional<String> optional) {
+                return consume("seed", supplied -> optional.orElseGet(Test::fallback));
               }
             }
             """)
@@ -167,7 +172,8 @@ public class GenericInferencePerformanceTests {
     @Override
     public Description matchMethod(MethodTree tree, VisitorState state) {
       if (!tree.getName().contentEquals("useFallback")
-          && !tree.getName().contentEquals("useFallbackInsideLambda")) {
+          && !tree.getName().contentEquals("useFallbackInsideLambda")
+          && !tree.getName().contentEquals("useFallbackReturnedDirectlyFromLambda")) {
         return NO_MATCH;
       }
       NullAway analysis = new NullAway(state.errorProneOptions().getFlags());
@@ -203,6 +209,20 @@ public class GenericInferencePerformanceTests {
             .that(
                 checks.getGenericReturnNullnessAtInvocation(
                     ASTHelpers.getSymbol(call), call, callPath, callState, false))
+            .isEqualTo(Nullness.NULLABLE);
+      }
+      if (tree.getName().contentEquals("useFallbackReturnedDirectlyFromLambda")) {
+        LambdaExpressionTree lambda = (LambdaExpressionTree) call.getArguments().get(1);
+        MethodInvocationTree nestedCall = (MethodInvocationTree) lambda.getBody();
+        TreePath nestedPath = TreePath.getPath(callPath, nestedCall);
+        assertWithMessage("nested PolyNull return nullness of %s", nestedCall)
+            .that(
+                checks.getGenericReturnNullnessAtInvocation(
+                    ASTHelpers.getSymbol(nestedCall),
+                    nestedCall,
+                    nestedPath,
+                    state.withPath(nestedPath),
+                    false))
             .isEqualTo(Nullness.NULLABLE);
       }
       assertWithMessage("standalone PolyNull inference runs in %s", tree.getName())

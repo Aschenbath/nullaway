@@ -1074,6 +1074,428 @@ public class PolyNullLibraryModelsTests extends NullAwayTestsBase {
   }
 
   @Test
+  public void lambdaReturningPolyNullCallThroughInferredParameter() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.function.Consumer;
+            import java.util.function.Function;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+
+            @NullMarked
+            class Test {
+              static <T extends @Nullable Object, R extends @Nullable Object> R map(
+                  T value, Function<T, R> f) {
+                return f.apply(value);
+              }
+
+              static @Nullable String getNullable() {
+                return null;
+              }
+
+              static <T extends @Nullable Object> T id(T value) {
+                return value;
+              }
+
+              static <T extends @Nullable Object> void run(T value, Consumer<T> consumer) {
+                consumer.accept(value);
+              }
+
+              void viaOptional(@Nullable String seed, Optional<String> optional) {
+                var r = map(seed, s -> optional.orElseGet(() -> s));
+                // BUG: Diagnostic contains: dereferenced expression 'r' is @Nullable
+                r.length();
+              }
+
+              void viaComputeIfAbsent(@Nullable String seed, Map<String, String> m) {
+                var r = map(seed, s -> m.computeIfAbsent("k", k -> s));
+                // BUG: Diagnostic contains: dereferenced expression 'r' is @Nullable
+                r.length();
+              }
+
+              void viaBlockLambdaAndConditional(
+                  @Nullable String seed,
+                  String nonNull,
+                  Optional<String> optional,
+                  Optional<String> fallback,
+                  boolean flag) {
+                var blockNullable =
+                    map(
+                        seed,
+                        s -> {
+                          return optional.orElseGet(() -> s);
+                        });
+                // BUG: Diagnostic contains: dereferenced expression 'blockNullable' is @Nullable
+                blockNullable.length();
+
+                var blockNonNull =
+                    map(
+                        nonNull,
+                        s -> {
+                          return optional.orElseGet(() -> s);
+                        });
+                blockNonNull.length();
+
+                var multiReturn =
+                    map(
+                        seed,
+                        s -> {
+                          if (flag) {
+                            return optional.orElseGet(() -> s);
+                          }
+                          return "ok";
+                        });
+                // BUG: Diagnostic contains: dereferenced expression 'multiReturn' is @Nullable
+                multiReturn.length();
+
+                var conditional = map(seed, s -> flag ? optional.orElseGet(() -> s) : "ok");
+                // BUG: Diagnostic contains: dereferenced expression 'conditional' is @Nullable
+                conditional.length();
+
+                var nestedPolyNull =
+                    map(seed, s -> optional.orElseGet(() -> fallback.orElseGet(() -> s)));
+                // BUG: Diagnostic contains: dereferenced expression 'nestedPolyNull' is @Nullable
+                nestedPolyNull.length();
+
+                var nestedGenericCallback = map(seed, s -> optional.orElseGet(() -> id(s)));
+                // BUG: Diagnostic contains: dereferenced expression 'nestedGenericCallback' is @Nullable
+                nestedGenericCallback.length();
+
+                var nestedGenericWrapper = map(seed, s -> id(optional.orElseGet(() -> s)));
+                // BUG: Diagnostic contains: dereferenced expression 'nestedGenericWrapper' is @Nullable
+                nestedGenericWrapper.length();
+              }
+
+              void directDereferenceAndLoopBackEdge(
+                  @Nullable String seed, boolean again, Optional<String> optional) {
+                // BUG: Diagnostic contains: dereferenced expression 'map(seed, s -> optional.orElseGet(() -> s))' is @Nullable
+                map(seed, s -> optional.orElseGet(() -> s)).length();
+
+                String value = "initial";
+                while (again) {
+                  // BUG: Diagnostic contains: dereferenced expression 'map(value, s -> optional.orElseGet(() -> s))' is @Nullable
+                  map(value, s -> optional.orElseGet(() -> s)).length();
+                  value = null;
+                }
+              }
+
+              void voidCompatibleExpressionLambda(@Nullable String seed, Optional<String> optional) {
+                run(seed, s -> optional.orElseGet(() -> s));
+              }
+
+              void explicitlyTypedParameter(@Nullable String seed, Optional<String> optional) {
+                var r = map(seed, (@Nullable String s) -> optional.orElseGet(() -> s));
+                // BUG: Diagnostic contains: dereferenced expression 'r' is @Nullable
+                r.length();
+              }
+
+              void nonNullSeed(String seed, Optional<String> optional, Map<String, String> m) {
+                var r1 = map(seed, s -> optional.orElseGet(() -> s));
+                r1.length();
+
+                var r2 = map(seed, s -> m.computeIfAbsent("k", k -> s));
+                r2.length();
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void lambdaReturningPolyNullCallWithNonNullTargetOrBound() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.function.Function;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+
+            @NullMarked
+            class Test {
+              static <T extends @Nullable Object, R> R mapNonNull(T value, Function<T, R> f) {
+                return f.apply(value);
+              }
+
+              static <T extends @Nullable Object> void consumeNonNull(
+                  T value, Function<T, String> f) {
+                f.apply(value);
+              }
+
+              void nonNullBound(
+                  @Nullable String seed,
+                  String nonNull,
+                  Optional<String> optional,
+                  Map<String, String> m) {
+                // BUG: Diagnostic contains: type variable R is constrained to be @Nullable, but its upper bound requires it to be @NonNull
+                var r1 = mapNonNull(seed, s -> optional.orElseGet(() -> s));
+                r1.length();
+
+                // BUG: Diagnostic contains: type variable R is constrained to be @Nullable, but its upper bound requires it to be @NonNull
+                var r2 = mapNonNull(seed, s -> m.computeIfAbsent("k", k -> s));
+                r2.length();
+
+                var ok = mapNonNull(nonNull, s -> optional.orElseGet(() -> s));
+                ok.length();
+              }
+
+              void fixedNonNullReturn(@Nullable String seed, Optional<String> optional) {
+                // BUG: Diagnostic contains: linked nullness for call to orElseGet constrained to be both @NonNull and @Nullable
+                consumeNonNull(seed, s -> optional.orElseGet(() -> s));
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void lambdaReturningPolyNullCallWithNonNullBoundWithoutInferenceWarnings() {
+    makeTestHelperWithArgs(
+            JSpecifyJavacConfig.withJSpecifyModeArgs(
+                List.of(
+                    "-XepOpt:NullAway:OnlyNullMarked=true",
+                    "-XepOpt:NullAway:WarnOnGenericInferenceFailure=false")))
+        .addSourceLines(
+            "Test.java",
+            """
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.function.Function;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+
+            @NullMarked
+            class Test {
+              static <T extends @Nullable Object, R> R mapNonNull(T value, Function<T, R> f) {
+                return f.apply(value);
+              }
+
+              static <T extends @Nullable Object> void consumeNonNull(
+                  T value, Function<T, String> f) {
+                f.apply(value);
+              }
+
+              void test(
+                  @Nullable String seed,
+                  String nonNull,
+                  Optional<String> optional,
+                  Map<String, String> m) {
+                // BUG: Diagnostic contains: passing @Nullable parameter 'seed'
+                var r1 = mapNonNull(seed, s -> optional.orElseGet(() -> s));
+                r1.length();
+
+                // BUG: Diagnostic contains: passing @Nullable parameter 'seed'
+                var r2 = mapNonNull(seed, s -> m.computeIfAbsent("k", k -> s));
+                r2.length();
+
+                // BUG: Diagnostic contains: passing @Nullable parameter 'seed'
+                consumeNonNull(seed, s -> optional.orElseGet(() -> s));
+
+                var ok = mapNonNull(nonNull, s -> optional.orElseGet(() -> s));
+                ok.length();
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void jointPolyNullPreservesNestedStructureAndSpecialModelShapes() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            import com.uber.lib.unannotated.PolyNullMethods;
+            import com.uber.lib.unannotated.PolyNullOverrides.NonNullOverride;
+            import com.uber.lib.unannotated.PolyNullOverrides.NullableOverride;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.Optional;
+            import java.util.function.Function;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+
+            @NullMarked
+            class Test {
+              static @Nullable String getNullable() {
+                return null;
+              }
+
+              static <T extends @Nullable Object> T id(T value) {
+                return value;
+              }
+
+              static <E extends @Nullable Object> List<E> idList(List<E> value) {
+                return value;
+              }
+
+              static <E extends @Nullable Object> E firstElement(E[] value) {
+                return value[0];
+              }
+
+              static <T extends @Nullable Object, R> R mapNonNull(T value, Function<T, R> f) {
+                return f.apply(value);
+              }
+
+              static <T extends @Nullable Object, R extends @Nullable Object> R map(
+                  T value, Function<T, R> f) {
+                return f.apply(value);
+              }
+
+              static <V extends @Nullable Object, R extends @Nullable Object> R mapValues(
+                  Map<String, V> value, Function<Map<String, V>, R> f) {
+                return f.apply(value);
+              }
+
+              static <T extends @Nullable Object, U extends @Nullable Object> List<U> mapList(
+                  List<T> value, Function<List<T>, List<U>> f) {
+                return f.apply(value);
+              }
+
+              void nestedClassAndArrayAndWildcardReturns(
+                  Optional<List<@Nullable String>> optList,
+                  Optional<? extends List<@Nullable String>> optWildcardList,
+                  Optional<@Nullable String[]> optArray,
+                  List<@Nullable String> fallbackList,
+                  @Nullable String[] fallbackArray) {
+                var rList = idList(optList.orElseGet(() -> fallbackList));
+                // BUG: Diagnostic contains: dereferenced expression 'rList.get(0)' is @Nullable
+                rList.get(0).length();
+
+                var rWildcard =
+                    idList(
+                        optWildcardList.orElseGet(
+                            () -> {
+                              throw new IllegalStateException();
+                            }));
+                // BUG: Diagnostic contains: dereferenced expression 'rWildcard.get(0)' is @Nullable
+                rWildcard.get(0).length();
+
+                var firstElem = firstElement(optArray.orElseGet(() -> fallbackArray));
+                // BUG: Diagnostic contains: dereferenced expression 'firstElem' is @Nullable
+                firstElem.length();
+              }
+
+              void overridesNullableMapValueTypeInGenericCall(
+                  Map<String, @Nullable String> nullableValueMap,
+                  Map<String, @Nullable List<@Nullable String>> nullableListMap,
+                  List<@Nullable String> fallbackList) {
+                var r1 = id(nullableValueMap.computeIfAbsent("k", k -> "nonNull"));
+                r1.length();
+
+                var r2 = mapValues(nullableValueMap, m -> m.computeIfAbsent("k", k -> "nonNull"));
+                r2.length();
+
+                var r3 = mapValues(nullableValueMap, m -> m.computeIfAbsent("k", k -> null));
+                // BUG: Diagnostic contains: dereferenced expression 'r3' is @Nullable
+                r3.length();
+
+                var r4 = idList(nullableListMap.computeIfAbsent("k", k -> fallbackList));
+                r4.size();
+                // BUG: Diagnostic contains: dereferenced expression 'r4.get(0)' is @Nullable
+                r4.get(0).length();
+              }
+
+              void explicitTypeArgsAndNestedPolyNullInGenericPolyNull(
+                  @Nullable String seed,
+                  String nonNull,
+                  Optional<String> optional,
+                  List<@Nullable String> fallbackList) {
+                var explicitNested =
+                    idList(
+                        PolyNullMethods.<List<@Nullable String>, String>genericFirst(
+                            fallbackList, () -> "ok"));
+                // BUG: Diagnostic contains: dereferenced expression 'explicitNested.get(0)' is @Nullable
+                explicitNested.get(0).length();
+
+                var plainNullable = id(getNullable());
+                // BUG: Diagnostic contains: dereferenced expression 'plainNullable' is @Nullable
+                plainNullable.length();
+
+                var explicitNullable =
+                    map(
+                        seed,
+                        s ->
+                            PolyNullMethods.<@Nullable String, @Nullable String>genericFirst(
+                                s, () -> s));
+                // BUG: Diagnostic contains: dereferenced expression 'explicitNullable' is @Nullable
+                explicitNullable.length();
+
+                var explicitNonNull =
+                    map(
+                        nonNull,
+                        s ->
+                            PolyNullMethods.<@Nullable String, @Nullable String>genericFirst(
+                                s, () -> s));
+                explicitNonNull.length();
+
+                var explicitFailure =
+                    // BUG: Diagnostic contains: type variable R is constrained to be @Nullable, but its upper bound requires it to be @NonNull
+                    mapNonNull(
+                        nonNull,
+                        s ->
+                            PolyNullMethods.<String, @Nullable String>genericObject(
+                                s, () -> null));
+                explicitFailure.hashCode();
+
+                // Exercises visiting a non-generic PolyNull call twice inside a generic PolyNull call.
+                var nestedInGenericPolyNull =
+                    map(
+                        seed,
+                        s ->
+                            PolyNullMethods.genericFirst(
+                                nonNull, () -> optional.orElseGet(() -> s)));
+                // BUG: Diagnostic contains: dereferenced expression 'nestedInGenericPolyNull' is @Nullable
+                nestedInGenericPolyNull.length();
+
+                // Reusing the PolyNull context across both argument passes keeps the failure
+                // attributed to orElseGet rather than exposing the synthetic variable name.
+                // BUG: Diagnostic contains: linked nullness for call to orElseGet constrained to be both @NonNull and @Nullable
+                map(
+                    // BUG: Diagnostic contains: passing @Nullable parameter 'seed'
+                    seed,
+                    s ->
+                        PolyNullMethods.boundedGenericObject(
+                            nonNull, () -> optional.orElseGet(() -> s)));
+              }
+
+              void outputOnlyInputOnlyAndNestedReturnModels(
+                  NullableOverride nullableModel,
+                  NonNullOverride nonNullModel,
+                  List<Object> nonNullList,
+                  List<@Nullable Object> nullableList) {
+                var outputOnly = idList(PolyNullMethods.outputOnly());
+                // BUG: Diagnostic contains: dereferenced expression 'outputOnly.get(0)' is @Nullable
+                outputOnly.get(0).hashCode();
+
+                var varargsNonNull = idList(PolyNullMethods.varargsContents("a", "b"));
+                varargsNonNull.get(0).hashCode();
+
+                var inputOnly = id(nullableModel.inputOnly(nonNullList));
+                // BUG: Diagnostic contains: dereferenced expression 'inputOnly' is @Nullable
+                inputOnly.hashCode();
+
+                var nestedNullable =
+                    mapList(nullableList, l -> nonNullModel.nested(l, nullableList));
+                // BUG: Diagnostic contains: dereferenced expression 'nestedNullable.get(0)' is @Nullable
+                nestedNullable.get(0).hashCode();
+
+                var nestedNonNull =
+                    mapList(nonNullList, l -> nonNullModel.nested(l, nullableList));
+                nestedNonNull.get(0).hashCode();
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
   public void nestedPolyNullResultAffectsOuterInference() {
     makeHelper()
         .addSourceLines(

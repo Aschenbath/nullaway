@@ -1713,6 +1713,17 @@ public final class GenericsChecks {
           allInferenceSites,
           polyNullContexts,
           calledFromDataflow);
+    } else if (rhsExpr instanceof MethodInvocationTree invocationTree
+        && generateConstraintsForPolyNullCall(
+            state,
+            state.getPath(),
+            lhsType,
+            solver,
+            invocationTree,
+            allInferenceSites,
+            polyNullContexts,
+            calledFromDataflow)) {
+      // Constraints were generated jointly in the enclosing solver.
     } else { // all other cases
       Type argumentType = getTreeType(rhsExpr, state, calledFromDataflow);
       if (argumentType == null) {
@@ -1723,6 +1734,132 @@ public final class GenericsChecks {
       argumentType = refineArgumentTypeWithDataflow(argumentType, rhsExpr, state, state.getPath());
       solver.addSubtypeConstraint(argumentType, lhsType, false);
     }
+  }
+
+  /**
+   * Generates joint PolyNull constraints in an enclosing solver for a modeled call whose method
+   * type arguments are not inferred (a non-generic call or a generic call with explicit type
+   * arguments).
+   *
+   * <p>Returns {@code false} if the call has no PolyNull model or no applicable modeled parameter
+   * locations, so the caller can fall back to ordinary pseudo-assignment constraint generation.
+   */
+  private boolean generateConstraintsForPolyNullCall(
+      VisitorState state,
+      TreePath path,
+      Type lhsType,
+      ConstraintSolver solver,
+      MethodInvocationTree invocationTree,
+      Set<Tree> allInferenceSites,
+      IdentityHashMap<MethodInvocationTree, PolyNullInferenceContext> polyNullContexts,
+      boolean calledFromDataflow) {
+    Symbol.MethodSymbol methodSymbol = ASTHelpers.getSymbol(invocationTree);
+    ImmutableSet<PolyNullLocation> locations = handler.onGetPolyNullLocations(methodSymbol, state);
+    // Fast path: empty locations yield no input locations in createContext below.
+    if (locations.isEmpty()) { // mutant: equivalent RemoveConditionalMutator_EQUAL_ELSE -- above
+      return false;
+    }
+    Type.MethodType modeledMethodType =
+        getModeledMethodTypeBeforePolyNull(
+            methodSymbol, invocationTree, path, state, calledFromDataflow);
+    PolyNullInferenceContext polyNullContext = polyNullContexts.get(invocationTree);
+    if (polyNullContext == null) {
+      polyNullContext =
+          PolyNullInference.createContext(
+              methodSymbol,
+              invocationTree,
+              modeledMethodType,
+              locations,
+              getSyntheticNullableAnnotType(state),
+              state);
+      if (!polyNullContext.hasInputLocations()) {
+        return false;
+      }
+      polyNullContexts.put(invocationTree, polyNullContext);
+    }
+    allInferenceSites.add(invocationTree);
+    Map<Element, Type.TypeVar> inferenceVariables =
+        solver.registerInferenceVariables(
+            invocationTree, List.of(polyNullContext.inferenceVariable().asElement()));
+    polyNullContext =
+        PolyNullInference.substituteInferenceVariables(
+            polyNullContext, inferenceVariables, state, config);
+    if (lhsType.getKind() != TypeKind.VOID) {
+      if (polyNullContext.hasReturnLocations()) {
+        Type structuralReturnType =
+            getStructuralReturnTypeForTopLevelPolyNull(
+                modeledMethodType.getReturnType(), polyNullContext, state);
+        if (structuralReturnType != null) {
+          solver.addSubtypeConstraint(structuralReturnType, lhsType, false);
+        }
+        PolyNullInference.addResultConstraints(solver, polyNullContext, lhsType, false);
+      } else {
+        solver.addSubtypeConstraint(modeledMethodType.getReturnType(), lhsType, false);
+      }
+    }
+    generateArgumentConstraintsForCall(
+        state,
+        path,
+        solver,
+        invocationTree,
+        polyNullContext.inferenceMethodType(),
+        allInferenceSites,
+        polyNullContexts,
+        calledFromDataflow);
+    return true;
+  }
+
+  /**
+   * Computes the resolved method type before applying a PolyNull model, for a non-generic call or a
+   * generic call with explicit type arguments.
+   */
+  private Type.MethodType getModeledMethodTypeBeforePolyNull(
+      Symbol.MethodSymbol methodSymbol,
+      MethodInvocationTree invocationTree,
+      TreePath path,
+      VisitorState state,
+      boolean calledFromDataflow) {
+    Type invokedMethodType = methodSymbol.type;
+    Type enclosingType =
+        getEnclosingTypeForCallExpression(
+            methodSymbol, invocationTree, path, state, calledFromDataflow);
+    if (enclosingType != null) {
+      invokedMethodType =
+          TypeSubstitutionUtils.memberType(state.getTypes(), enclosingType, methodSymbol, config);
+    }
+    Type.MethodType substitutedMethodType;
+    if (invokedMethodType instanceof Type.ForAll forAllType) {
+      com.sun.tools.javac.util.List<Type> explicitTypeArgs =
+          convertTreesToTypes(invocationTree.getTypeArguments());
+      substitutedMethodType =
+          TypeSubstitutionUtils.subst(
+                  state.getTypes(),
+                  forAllType.asMethodType(),
+                  forAllType.tvars,
+                  explicitTypeArgs,
+                  config)
+              .asMethodType();
+    } else {
+      substitutedMethodType = invokedMethodType.asMethodType();
+    }
+    return handler.onOverrideMethodType(methodSymbol, substitutedMethodType, state, invocationTree);
+  }
+
+  /**
+   * Returns a top-level non-null copy of {@code returnType} when a top-level PolyNull return
+   * location replaced a class or array type with the PolyNull variable, so nested type-argument or
+   * array-element constraints are preserved without constraining top-level nullness.
+   */
+  private @Nullable Type getStructuralReturnTypeForTopLevelPolyNull(
+      Type returnType, PolyNullInferenceContext polyNullContext, VisitorState state) {
+    if (!polyNullContext.hasTopLevelReturnLocation()) {
+      return null;
+    }
+    Type unwrapped = GenericsUtils.effectiveWildcardUpperBound(returnType, state, config, handler);
+    if (unwrapped instanceof Type.ClassType || unwrapped instanceof Type.ArrayType) {
+      return updateTypeWithNullness(state, unwrapped, Nullness.NONNULL);
+    }
+    return null;
   }
 
   /**
@@ -3527,12 +3664,11 @@ public final class GenericsChecks {
             : ((NewClassTree) tree).getTypeArguments();
     com.sun.tools.javac.util.List<Type> explicitTypeArgs = convertTreesToTypes(typeArgumentTrees);
     Type.MethodType substitutedMethodType;
-    Nullness jointlyInferredPolyNullness = null;
-    boolean genericInferenceFailed = false;
+    InferenceResult result = null;
 
     // There are no explicit type arguments, so use the inferred types
     if (explicitTypeArgs.isEmpty() && invocationTree != null) {
-      InferenceResult result = inferenceResultsBySite.get(tree);
+      result = inferenceResultsBySite.get(tree);
       if (result == null) {
         // have not yet attempted inference for this call
         CallAndContext invocationAndType =
@@ -3579,31 +3715,29 @@ public final class GenericsChecks {
                 successResult.typeVarNullabilityForSite(invocationTree),
                 state,
                 config);
-        jointlyInferredPolyNullness = successResult.polyNullnessByInvocation.get(invocationTree);
       } else {
         // Inference failed; use the call-site type without inferred nullability substitutions.
         // Still apply onOverrideMethodType below. Skip the PolyNull step when reporting the
         // inference failure; otherwise, infer PolyNull separately to preserve ordinary nullness
         // errors.
         substitutedMethodType = methodTypeAtCallSite;
-        genericInferenceFailed = true;
       }
     } else {
       substitutedMethodType =
           TypeSubstitutionUtils.subst(
                   state.getTypes(), methodType, forAllType.tvars, explicitTypeArgs, config)
               .asMethodType();
+      result = inferenceResultsBySite.get(tree);
     }
     Type.MethodType modeledMethodType =
         handler.onOverrideMethodType(methodSymbol, substitutedMethodType, state, invocationTree);
     return invocationTree == null
-            || (genericInferenceFailed && config.warnOnGenericInferenceFailure())
         ? modeledMethodType
-        : applyPolyNullModel(
+        : applyPolyNullModelFromResult(
             methodSymbol,
             invocationTree,
             modeledMethodType,
-            jointlyInferredPolyNullness,
+            result,
             path,
             state,
             calledFromDataflow);
@@ -3859,9 +3993,44 @@ public final class GenericsChecks {
             state,
             tree instanceof MethodInvocationTree invocationTree ? invocationTree : null);
     return tree instanceof MethodInvocationTree invocationTree
-        ? applyPolyNullModel(
-            methodSymbol, invocationTree, modeledMethodType, null, path, state, calledFromDataflow)
+        ? applyPolyNullModelFromResult(
+            methodSymbol,
+            invocationTree,
+            modeledMethodType,
+            inferenceResultsBySite.get(invocationTree),
+            path,
+            state,
+            calledFromDataflow)
         : modeledMethodType;
+  }
+
+  /**
+   * Applies a PolyNull model using {@code inferenceResult} when available, skipping standalone
+   * inference after a reported joint inference failure.
+   */
+  private Type.MethodType applyPolyNullModelFromResult(
+      Symbol.MethodSymbol methodSymbol,
+      MethodInvocationTree invocationTree,
+      Type.MethodType modeledMethodType,
+      @Nullable InferenceResult inferenceResult,
+      @Nullable TreePath path,
+      VisitorState state,
+      boolean calledFromDataflow) {
+    if (inferenceResult instanceof InferenceFailure && config.warnOnGenericInferenceFailure()) {
+      return modeledMethodType;
+    }
+    Nullness jointlyInferredPolyNullness =
+        inferenceResult instanceof InferenceSuccess successResult
+            ? successResult.polyNullnessByInvocation.get(invocationTree)
+            : null;
+    return applyPolyNullModel(
+        methodSymbol,
+        invocationTree,
+        modeledMethodType,
+        jointlyInferredPolyNullness,
+        path,
+        state,
+        calledFromDataflow);
   }
 
   /** Returns whether {@code methodSymbol} has a polymorphic-nullness library model. */

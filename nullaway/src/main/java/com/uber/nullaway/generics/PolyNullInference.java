@@ -53,6 +53,15 @@ final class PolyNullInference {
     boolean hasReturnLocations() {
       return locations.stream().anyMatch(location -> location.position() instanceof Return);
     }
+
+    /**
+     * Returns whether the overlay replaces the top-level return type with the PolyNull variable.
+     */
+    boolean hasTopLevelReturnLocation() {
+      return locations.stream()
+          .anyMatch(
+              location -> location.position() instanceof Return && location.typePath().isEmpty());
+    }
   }
 
   private PolyNullInference() {}
