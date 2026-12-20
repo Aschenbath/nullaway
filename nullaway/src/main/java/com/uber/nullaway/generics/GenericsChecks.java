@@ -175,6 +175,19 @@ public final class GenericsChecks {
   private final Map<Tree, Type> inferredPolyExpressionTypes = new LinkedHashMap<>();
 
   /**
+   * State of an in-progress generic call inference run, used so generic calls evaluated while
+   * resolving {@code var} locals or receivers under provisional lambda parameter types share the
+   * enclosing solver and its inference variables.
+   */
+  private record ActiveInference(
+      ConstraintSolver solver,
+      Set<Tree> allInferenceSites,
+      IdentityHashMap<MethodInvocationTree, PolyNullInferenceContext> polyNullContexts,
+      IdentityHashMap<ExpressionTree, Type> callResultTypes) {}
+
+  private @Nullable ActiveInference activeInference;
+
+  /**
    * Types of implicit lambda parameters to use while generating inference constraints. These types
    * can contain unsolved inference variables and hence are scoped to the lambda body. Needed since
    * falling back on javac types for these parameters can miss nullability information, see
@@ -931,28 +944,35 @@ public final class GenericsChecks {
     if (symbol.owner != null && symbol.owner.getKind() == ElementKind.METHOD) {
       Symbol.MethodSymbol containingMethodSymbol = (Symbol.MethodSymbol) symbol.owner;
       if (!containingMethodSymbol.getParameters().contains(symbol)) {
-        // we have a lambda parameter
-        LambdaExpressionTree lambdaTree =
-            ASTHelpers.findEnclosingNode(state.getPath(), LambdaExpressionTree.class);
-        if (lambdaTree != null) {
-          Type inferredLambdaType = inferredPolyExpressionTypes.get(lambdaTree);
-          if (inferredLambdaType != null) {
-            // type of lambda was inferred
+        // we have a lambda parameter; walk enclosing lambdas to handle parameters captured by a
+        // nested lambda
+        for (TreePath path = state.getPath();
+            path != null; // diff-coverage: ignore -- parameter use is inside its declaring lambda
+            path = path.getParentPath()) {
+          if (path.getLeaf() instanceof LambdaExpressionTree lambdaTree) {
             var params = lambdaTree.getParameters();
             for (int i = 0; i < params.size(); i++) {
               VariableTree param = params.get(i);
               Symbol paramSymbol = ASTHelpers.getSymbol(param);
               if (paramSymbol != null && paramSymbol.equals(symbol)) {
-                // get the type of the functional interface method as a member of the inferred type
-                // of the lambda
-                Types types = state.getTypes();
-                var fiMethodType =
-                    TypeSubstitutionUtils.memberType(
-                        types,
-                        inferredLambdaType,
-                        NullabilityUtil.getFunctionalInterfaceMethod(lambdaTree, types),
-                        config);
-                return fiMethodType.getParameterTypes().get(i);
+                if (((JCTree.JCLambda) lambdaTree).paramKind
+                    != JCTree.JCLambda.ParameterKind.IMPLICIT) {
+                  return null;
+                }
+                Type lambdaType = typeOrNullIfRawNonArray(getPolyExpressionType(lambdaTree));
+                if (lambdaType != null) {
+                  // get the type of the functional interface method as a member of the lambda's
+                  // functional interface type
+                  Types types = state.getTypes();
+                  var fiMethodType =
+                      TypeSubstitutionUtils.memberType(
+                          types,
+                          lambdaType,
+                          NullabilityUtil.getFunctionalInterfaceMethod(lambdaTree, types),
+                          config);
+                  return fiMethodType.getParameterTypes().get(i);
+                }
+                return null;
               }
             }
           }
@@ -1303,6 +1323,31 @@ public final class GenericsChecks {
     Map<Element, ConstraintSolver.InferredNullability> typeVarNullability = null;
     InferenceResult result = inferenceResultsBySite.get(callTree);
     if (result == null) { // have not yet attempted inference for this call
+      if (!calledFromDataflow
+          && activeInference != null
+          && !lambdaParameterTypesForInference.isEmpty()) {
+        Type cached = activeInference.callResultTypes.get(callTree);
+        // Cache avoids re-evaluating shared var initializers; re-registering uses the same
+        // InferenceVariable key and solves identically.
+        if (cached != null) { // mutant: equivalent RemoveConditionalMutator_EQUAL_ELSE -- above
+          return cached;
+        }
+        activeInference.allInferenceSites.add(callTree);
+        Type callResultType =
+            generateConstraintsForCall(
+                state,
+                path,
+                typeFromAssignmentContext,
+                assignedToLocal,
+                activeInference.solver,
+                callTree,
+                executableType,
+                activeInference.allInferenceSites,
+                activeInference.polyNullContexts,
+                false);
+        activeInference.callResultTypes.put(callTree, callResultType);
+        return callResultType;
+      }
       result =
           runInferenceForCall(
               state,
@@ -1372,6 +1417,9 @@ public final class GenericsChecks {
     allInferenceSites.add(callTree);
     IdentityHashMap<MethodInvocationTree, PolyNullInferenceContext> polyNullContexts =
         new IdentityHashMap<>();
+    ActiveInference previousActiveInference = activeInference;
+    activeInference =
+        new ActiveInference(solver, allInferenceSites, polyNullContexts, new IdentityHashMap<>());
     try {
       generateConstraintsForCall(
           state,
@@ -1448,6 +1496,8 @@ public final class GenericsChecks {
         }
       }
       return failureResult;
+    } finally {
+      activeInference = previousActiveInference;
     }
   }
 
@@ -1554,7 +1604,7 @@ public final class GenericsChecks {
    *     calls.
    * @param calledFromDataflow whether this method is being called from dataflow analysis
    */
-  private void generateConstraintsForCall(
+  private Type generateConstraintsForCall(
       VisitorState state,
       @Nullable TreePath path,
       @Nullable Type typeFromAssignmentContext,
@@ -1604,17 +1654,17 @@ public final class GenericsChecks {
           PolyNullInference.substituteInferenceVariables(
               polyNullContext, inferenceVariables, state, config);
     }
+    Type callResultType =
+        (callTree instanceof MethodInvocationTree)
+            ? methodTypeForSite.getReturnType()
+            : TypeSubstitutionUtils.substituteTypeVariables(
+                getConstructedTypeAtCallSite((NewClassTree) callTree).tsym.type,
+                inferenceVariables,
+                state.getTypes(),
+                config);
     // First, handle the call result flow. A TypeKind.VOID type can arise here due to
     // void-compatible expression lambda; do not generate constraints for that case
     if (typeFromAssignmentContext != null && typeFromAssignmentContext.getKind() != TypeKind.VOID) {
-      Type callResultType =
-          (callTree instanceof MethodInvocationTree)
-              ? methodTypeForSite.getReturnType()
-              : TypeSubstitutionUtils.substituteTypeVariables(
-                  getConstructedTypeAtCallSite((NewClassTree) callTree).tsym.type,
-                  inferenceVariables,
-                  state.getTypes(),
-                  config);
       solver.addSubtypeConstraint(callResultType, typeFromAssignmentContext, assignedToLocal);
       if (polyNullContext != null) {
         PolyNullInference.addResultConstraints(
@@ -1644,6 +1694,7 @@ public final class GenericsChecks {
           polyNullContexts,
           calledFromDataflow);
     }
+    return callResultType;
   }
 
   /**
@@ -1781,6 +1832,9 @@ public final class GenericsChecks {
         NullabilityUtil.getFunctionalInterfaceMethod(lambda, state.getTypes());
 
     Type groundTargetType = GenericsUtils.groundTargetType(lhsType, state, config, handler);
+    if (solver.containsInferenceVariable(groundTargetType)) {
+      allInferenceSites.add(lambda);
+    }
     // get the return type of the functional interface method, viewed as a member of the lhs
     // type, so the generic method's type variables are substituted in
     Type.MethodType fiMethodTypeAsMember =
@@ -2426,54 +2480,86 @@ public final class GenericsChecks {
 
   /**
    * Checks that the nullability of type parameters for a returned expression matches that of the
-   * type parameters of the enclosing method's return type.
+   * type parameters of the enclosing method's return type (or, for a lambda, the functional
+   * interface method's return type as a member of the lambda's target type).
    *
    * @param retExpr the returned expression
-   * @param methodSymbol symbol for enclosing method
+   * @param methodSymbol symbol for the enclosing method or functional interface method
+   * @param lambdaTree the enclosing lambda, or {@code null} for a regular method return
    * @param state the visitor state
    */
   public void checkTypeParameterNullnessForFunctionReturnType(
-      ExpressionTree retExpr, Symbol.MethodSymbol methodSymbol, VisitorState state) {
+      ExpressionTree retExpr,
+      Symbol.MethodSymbol methodSymbol,
+      @Nullable LambdaExpressionTree lambdaTree,
+      VisitorState state) {
     Config config = analysis.getConfig();
     if (!config.isJSpecifyMode()) {
       return;
     }
 
-    Type formalReturnType = methodSymbol.getReturnType();
-    if (formalReturnType.isRaw()) {
+    Type formalReturnType =
+        lambdaTree != null
+            ? getLambdaFormalReturnType(lambdaTree, methodSymbol, state)
+            : methodSymbol.getReturnType();
+    // Skip raw target types early; subtypeParameterNullability and inference also skip them.
+    if (formalReturnType == null) {
+      return;
+    }
+    if (formalReturnType.isRaw()) { // mutant: equivalent RemoveConditionalMutator_EQUAL_ELSE -- raw
       // bail out of any checking involving raw types for now
       return;
     }
     TreePath pathToRetExpr = new TreePath(state.getPath(), retExpr);
-    Type returnExpressionType = getTreeType(retExpr, state.withPath(pathToRetExpr));
+    NullabilityUtil.ExprTreeAndState retExprAndState =
+        NullabilityUtil.stripParensAndUpdateTreePath(retExpr, state.withPath(pathToRetExpr));
+    ExpressionTree retExprWithoutParens = retExprAndState.expr();
+    maybeStorePolyExpressionTypeFromTargetIfPoly(retExprWithoutParens, formalReturnType, state);
+    Type returnExpressionType =
+        getTypeForRhsOfAssignment(
+            retExprWithoutParens,
+            retExprAndState.state().getPath(),
+            formalReturnType,
+            false,
+            state,
+            false);
     if (returnExpressionType != null) {
-      if (isCallNeedingInference(retExpr)) {
-        returnExpressionType =
-            inferCallType(
-                state.withPath(pathToRetExpr),
-                retExpr,
-                pathToRetExpr,
-                formalReturnType,
-                false,
-                false);
-      } else if (retExpr instanceof ConditionalExpressionTree conditionalExpressionTree) {
-        returnExpressionType =
-            inferConditionalExpressionType(
-                state.withPath(pathToRetExpr),
-                conditionalExpressionTree,
-                pathToRetExpr,
-                formalReturnType,
-                false);
-      }
-      if (returnExpressionType == null) {
-        return;
-      }
       boolean isReturnTypeValid =
           subtypeParameterNullability(formalReturnType, returnExpressionType, state);
       if (!isReturnTypeValid) {
         reportInvalidReturnTypeError(retExpr, formalReturnType, returnExpressionType, state);
       }
     }
+  }
+
+  /**
+   * Returns the return type of {@code fiMethod} as a member of the functional interface type of
+   * {@code lambdaTree}, or {@code null} if the lambda's target type is unavailable, raw, depends on
+   * a failed enclosing generic inference, or comes from passing a parameterized functional
+   * interface to an unannotated method.
+   */
+  private @Nullable Type getLambdaFormalReturnType(
+      LambdaExpressionTree lambdaTree, Symbol.MethodSymbol fiMethod, VisitorState state) {
+    if (inferenceResultsBySite.get(lambdaTree) instanceof InferenceFailure) {
+      return null;
+    }
+    Type targetType = typeOrNullIfRawNonArray(getPolyExpressionType(lambdaTree));
+    if (targetType == null) {
+      return null;
+    }
+    if (targetType.isParameterized()
+        && isPassedToUnannotatedMethod(
+            lambdaTree, state, CodeAnnotationInfo.instance(state.context))) {
+      return null;
+    }
+    Type.MethodType fiMethodType =
+        handler.onOverrideMethodType(
+            fiMethod,
+            TypeSubstitutionUtils.memberType(state.getTypes(), targetType, fiMethod, config)
+                .asMethodType(),
+            state,
+            null);
+    return fiMethodType.getReturnType();
   }
 
   /**
@@ -2594,6 +2680,10 @@ public final class GenericsChecks {
     }
     TreePath pathToTruePart = pathWithLeaf(state.getPath(), truePartTree);
     TreePath pathToFalsePart = pathWithLeaf(state.getPath(), falsePartTree);
+    maybeStorePolyExpressionTypeFromTargetIfPoly(
+        ASTHelpers.stripParentheses(tree.getTrueExpression()), condExprType, state);
+    maybeStorePolyExpressionTypeFromTargetIfPoly(
+        ASTHelpers.stripParentheses(tree.getFalseExpression()), condExprType, state);
     Type truePartType =
         getTypeForRhsOfAssignment(
             tree.getTrueExpression(),
@@ -4663,7 +4753,11 @@ public final class GenericsChecks {
     if (!returnsGeneric) {
       return false;
     }
-    boolean callingUnannotated = false;
+    return isPassedToUnannotatedMethod(expressionTree, state, codeAnnotationInfo);
+  }
+
+  private boolean isPassedToUnannotatedMethod(
+      ExpressionTree expressionTree, VisitorState state, CodeAnnotationInfo codeAnnotationInfo) {
     TreePath path = state.getPath();
     while (path != null && !path.getLeaf().equals(expressionTree)) {
       path = path.getParentPath();
@@ -4676,10 +4770,9 @@ public final class GenericsChecks {
     Tree parentOfLambdaTree = parentPath.getLeaf();
     if (parentOfLambdaTree instanceof MethodInvocationTree methodInvocationTree) {
       Symbol.MethodSymbol parentMethodSymbol = ASTHelpers.getSymbol(methodInvocationTree);
-      callingUnannotated =
-          codeAnnotationInfo.isSymbolUnannotated(parentMethodSymbol, config, handler);
+      return codeAnnotationInfo.isSymbolUnannotated(parentMethodSymbol, config, handler);
     }
-    return callingUnannotated;
+    return false;
   }
 
   /**
@@ -5027,6 +5120,20 @@ public final class GenericsChecks {
             : GenericsUtils.groundTargetType(parameterType, state, config, handler),
         functionalInterfaceMethod,
         state);
+  }
+
+  // Keeping non-poly expressions out of inferredPolyExpressionTypes avoids unused cache entries;
+  // only lambdas, method references, and conditionals (which inferConditionalExpressionType caches
+  // with the same target type) read that map.
+  private void maybeStorePolyExpressionTypeFromTargetIfPoly(
+      ExpressionTree expr, Type targetType, VisitorState state) {
+    if (expr // mutant: equivalent RemoveConditionalMutator_EQUAL_IF -- see above
+        instanceof LambdaExpressionTree) {
+      maybeStorePolyExpressionTypeFromTarget(expr, targetType, state);
+    } else if (expr // mutant: equivalent RemoveConditionalMutator_EQUAL_IF -- see above
+        instanceof MemberReferenceTree) {
+      maybeStorePolyExpressionTypeFromTarget(expr, targetType, state);
+    }
   }
 
   /**

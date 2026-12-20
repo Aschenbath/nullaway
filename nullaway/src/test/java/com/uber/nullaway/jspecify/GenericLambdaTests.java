@@ -758,4 +758,391 @@ public class GenericLambdaTests extends NullAwayTestsBase {
             """)
         .doTest();
   }
+
+  @Test
+  public void lambdaReturnTypeSubstitutesFunctionalInterfaceTypeArguments() {
+    makeHelper()
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import java.io.Serializable;
+            import java.util.ArrayList;
+            import java.util.Collections;
+            import java.util.List;
+            import java.util.Map;
+            import java.util.function.Supplier;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            @NullMarked
+            class Test {
+              interface Source<T extends @Nullable Object> {
+                List<T> items();
+              }
+              interface SubSource<U extends @Nullable Object> extends Source<U> {}
+              interface NullableStringSource extends Source<@Nullable String> {}
+              interface NonNullStringSource extends Source<String> {}
+              interface Attempt<R extends @Nullable Object> {
+                Supplier<R> prepare();
+              }
+              interface NestedSource<R extends @Nullable Object> {
+                Supplier<List<R>> prepare();
+              }
+              interface OuterNullable<T extends @Nullable Object> {
+                Source<@Nullable T> prepare();
+              }
+              interface BiSource<A extends @Nullable Object, B extends @Nullable Object> {
+                Map<A, B> entries();
+              }
+              interface ArraySource<T extends @Nullable Object> {
+                T[] items();
+              }
+
+              static @Nullable String body() {
+                return null;
+              }
+
+              static void takeNullableSource(Source<@Nullable String> source) {}
+              static void takeNonNullSource(Source<String> source) {}
+
+              @Nullable Source<@Nullable String> nullableField;
+              @Nullable Source<String> nonNullField;
+
+              // Issue #2268 reproducer and positive variants
+              static Source<@Nullable String> returnExpressionLambda(List<@Nullable String> items) {
+                return () -> items;
+              }
+              static Source<@Nullable String> returnBlockLambda(List<@Nullable String> items) {
+                return () -> {
+                  return items;
+                };
+              }
+              static void localVariable(List<@Nullable String> items) {
+                Source<@Nullable String> source = () -> items;
+                Source<@Nullable String> blockSource = () -> {
+                  return items;
+                };
+              }
+              static Attempt<@Nullable String> nestedLambdaReturningLambda() {
+                return () -> () -> body();
+              }
+              static NestedSource<@Nullable String> nestedLambdaReturningList(
+                  List<@Nullable String> items) {
+                return () -> () -> items;
+              }
+              static OuterNullable<String> nestedLambdaWithAnnotatedTypeVar(
+                  List<@Nullable String> items) {
+                return () -> () -> items;
+              }
+              void methodArgFieldCastTernary(
+                  boolean cond, List<@Nullable String> items, List<@Nullable String> other) {
+                takeNullableSource(() -> items);
+                nullableField = () -> items;
+                Object cast = (Source<@Nullable String>) () -> items;
+                Object castWithParam =
+                    (java.util.function.Function<List<@Nullable String>, List<@Nullable String>>)
+                        l -> l;
+                Object castWithExplicitParam =
+                    (java.util.function.Function<List<@Nullable String>, List<@Nullable String>>)
+                        (List<@Nullable String> l) -> l;
+                Object intersectionCast =
+                    (Source<@Nullable String> & Serializable) () -> items;
+                Source<@Nullable String> ternary = cond ? () -> items : () -> other;
+              }
+              static void subtypesAndMultiParam(
+                  List<@Nullable String> items,
+                  Map<String, @Nullable Integer> map,
+                  @Nullable String[] arr) {
+                SubSource<@Nullable String> sub = () -> items;
+                NullableStringSource inherited = () -> items;
+                BiSource<String, @Nullable Integer> bi = () -> map;
+                ArraySource<@Nullable String> arraySource = () -> arr;
+                Supplier<List<@Nullable String>> supplier = () -> items;
+              }
+              static void wildcardsAndInference(
+                  List<@Nullable String> nullableStrings, List<@Nullable Object> nullableObjects) {
+                Source<? extends @Nullable String> extendsWildcard = () -> nullableStrings;
+                Source<? super @Nullable String> superWildcard = () -> nullableStrings;
+                Source<?> unboundedWildcard = () -> nullableObjects;
+                Source<@Nullable String> emptyExpr = () -> Collections.emptyList();
+                Source<@Nullable String> emptyBlock = () -> {
+                  return Collections.emptyList();
+                };
+                Source<@Nullable String> diamond = () -> new ArrayList<>();
+              }
+              static Source<? extends @Nullable String> returnWildcard(
+                  List<@Nullable String> items) {
+                return () -> items;
+              }
+              static Source<?> returnUnboundedWildcard(List<@Nullable Object> items) {
+                return () -> items;
+              }
+              static class Box<T extends @Nullable Object> {
+                Source<@Nullable T> returnAnnotatedTypeVar(List<@Nullable T> items) {
+                  return () -> items;
+                }
+                Source<@Nullable T> ternaryAnnotatedTypeVar(
+                    boolean cond, List<@Nullable T> a, List<@Nullable T> b) {
+                  return cond ? () -> a : () -> b;
+                }
+              }
+              @SuppressWarnings("rawtypes")
+              static void rawTarget(List<@Nullable String> items) {
+                Source raw = () -> items;
+                java.util.function.Function rawFn =
+                    l -> {
+                      Object o = l;
+                      return o;
+                    };
+              }
+
+              // Negative tests: incompatible nested nullability must still be reported
+              static Source<String> returnNonNullTargetWithNullableItems(
+                  List<@Nullable String> items) {
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                return () -> items;
+              }
+              static Source<@Nullable String> returnNullableTargetWithNonNullItems(
+                  List<String> items) {
+                // BUG: Diagnostic contains: a non-wildcard type argument must have the same nullability in source and target; source has String where target requires @Nullable String
+                return () -> items;
+              }
+              static Source<String> returnBlockLambdaMismatch(List<@Nullable String> items) {
+                return () -> {
+                  // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                  return items;
+                };
+              }
+              static Attempt<String> nestedLambdaReturningNullable() {
+                // BUG: Diagnostic contains: returning @Nullable expression from method with @NonNull return type
+                return () -> () -> body();
+              }
+              static NestedSource<String> nestedLambdaReturningNullableList(
+                  List<@Nullable String> items) {
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                return () -> () -> items;
+              }
+              void negativeContexts(
+                  boolean cond,
+                  List<@Nullable String> nullableItems,
+                  List<String> nonNullItems,
+                  @Nullable String[] nullableArray) {
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                takeNonNullSource(() -> nullableItems);
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                nonNullField = () -> nullableItems;
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                NonNullStringSource inherited = () -> nullableItems;
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                Supplier<List<String>> supplierNonNull = () -> nullableItems;
+                // BUG: Diagnostic contains: a non-wildcard type argument must have the same nullability in source and target; source has String where target requires @Nullable String
+                Supplier<List<@Nullable String>> supplierNullable = () -> nonNullItems;
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                Source<? extends String> extendsNonNull = () -> nullableItems;
+                // BUG: Diagnostic contains: incompatible nullability in array component type: source has @Nullable String where target requires String
+                ArraySource<String> arrayNonNull = () -> nullableArray;
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                Source<String> ternaryBad = cond ? () -> nonNullItems : () -> nullableItems;
+                Object castBad =
+                    (java.util.function.Function<List<@Nullable String>, List<String>>)
+                        // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                        l -> l;
+              }
+            }
+            """)
+        .doTest();
+  }
+
+  @Test
+  public void lambdaReturnTypeArgumentsWithUnmarkedCallerAndInference() {
+    makeHelper()
+        .addSourceLines(
+            "UnmarkedCaller.java",
+            """
+            package com.example.unmarked;
+            import java.util.List;
+            import java.util.function.Supplier;
+            import com.uber.Test.MarkedListSupplier;
+            import com.uber.Test.Source;
+            public class UnmarkedCaller {
+              public static void takeSupplier(Supplier<List<String>> s) {}
+              public static void takeStringSupplier(Supplier<String> s) {}
+              public static void takeSource(Source<String> s) {}
+              public static void takeMarkedListSupplier(MarkedListSupplier s) {}
+            }
+            """)
+        .addSourceLines(
+            "Test.java",
+            """
+            package com.uber;
+            import com.example.unmarked.UnmarkedCaller;
+            import com.uber.lib.unannotated.PolyNullMethods;
+            import java.util.List;
+            import java.util.function.Consumer;
+            import java.util.function.Function;
+            import java.util.function.Supplier;
+            import org.jspecify.annotations.NullMarked;
+            import org.jspecify.annotations.Nullable;
+            @NullMarked
+            public class Test {
+              public interface Source<T extends @Nullable Object> {
+                List<T> items();
+              }
+              public interface MarkedListSupplier {
+                List<String> get();
+              }
+              interface OuterFunction<T extends @Nullable CharSequence> {
+                Function<@Nullable T, T> prepare();
+              }
+              static class Box<T extends @Nullable Object> {
+                T get() {
+                  throw new UnsupportedOperationException();
+                }
+              }
+              static class FieldBox<T extends @Nullable CharSequence> {
+                @Nullable Function<@Nullable T, T> field;
+              }
+              static <U extends @Nullable Object> Box<U> id(Box<U> input) {
+                return input;
+              }
+              static <U extends @Nullable Object> U idVal(U input) {
+                return input;
+              }
+              static <U extends @Nullable Object> Box<U> box(U value) {
+                return new Box<>();
+              }
+              static <P extends @Nullable Object, R extends @Nullable Object> Box<R> map(
+                  Box<P> input, Function<Box<P>, Box<R>> mapper) {
+                throw new UnsupportedOperationException();
+              }
+              static <P extends @Nullable Object, R extends @Nullable Object> R mapValue(
+                  Box<P> input, Function<Box<P>, R> mapper) {
+                throw new UnsupportedOperationException();
+              }
+              static <T> void failFirstWithIndependentSource(
+                  Box<T> first, Source<String> second) {}
+              static <T, P extends @Nullable Object, R extends @Nullable Object> void failSecond(
+                  Box<P> input, Function<Box<P>, R> mapper, Box<T> second) {}
+              static <T> void failSecondWithInt(int first, Box<T> second) {}
+              static String requireNonNull(String s) {
+                return s;
+              }
+              static void acceptNullableBox(Box<@Nullable String> b) {}
+              static void acceptNonNullBox(Box<String> b) {}
+              static void acceptNonNullList(List<String> l) {}
+
+              void unmarkedCaller(List<@Nullable String> nullableItems) {
+                UnmarkedCaller.takeSupplier(() -> nullableItems);
+                UnmarkedCaller.takeStringSupplier(() -> null);
+                UnmarkedCaller.takeSource((() -> nullableItems));
+                // Non-parameterized marked interface still checks its declared return type
+                // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                UnmarkedCaller.takeMarkedListSupplier(() -> nullableItems);
+              }
+
+              void varLocalGenericCallReturnedInMultipleBranches(
+                  boolean cond, Box<@Nullable String> input) {
+                var result =
+                    map(
+                        input,
+                        value -> {
+                          var copy = id(value);
+                          if (cond) {
+                            return copy;
+                          }
+                          return copy;
+                        });
+                acceptNullableBox(result);
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of Box: source has @Nullable String where target requires String
+                acceptNonNullBox(result);
+              }
+
+              void independentLambdaStillCheckedWhenEnclosingCallFails(
+                  Box<@Nullable String> first, List<@Nullable String> nullableItems) {
+                // BUG: Diagnostic contains: inference failure: type variable T is constrained to be @Nullable
+                failFirstWithIndependentSource(
+                    // BUG: Diagnostic contains: incompatible nullability in type argument for T of Box: source has @Nullable String where target requires String
+                    first,
+                    // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                    () -> nullableItems);
+              }
+
+              void cachedAndStandaloneInferenceEdges(
+                  Box<@Nullable String> nullableBox, Box<String> nonNullBox, boolean cond) {
+                var pre = id(nullableBox);
+                // BUG: Diagnostic contains: inference failure: type variable T is constrained to be @Nullable
+                failSecond(
+                    nonNullBox,
+                    value -> pre,
+                    // BUG: Diagnostic contains: incompatible nullability in type argument for T of Box: source has @Nullable String where target requires String
+                    nullableBox);
+                // pre keeps its cached Box<@Nullable String> type despite failSecond failing
+                // BUG: Diagnostic contains: incompatible nullability in type argument for T of Box: source has @Nullable String where target requires String
+                acceptNonNullBox(pre);
+
+                // BUG: Diagnostic contains: inference failure: type variable T is constrained to be @Nullable
+                failSecondWithInt(
+                    // BUG: Diagnostic contains: dereferenced expression 'id(nullableBox).get()' is @Nullable
+                    id(nullableBox).get().length(),
+                    // BUG: Diagnostic contains: incompatible nullability in type argument for T of Box: source has @Nullable String where target requires String
+                    nullableBox);
+
+                var dataflowResult =
+                    mapValue(
+                        nullableBox,
+                        value -> {
+                          Object y = "nonnull";
+                          var x = box(null);
+                          y = x.get();
+                          return y;
+                        });
+                // BUG: Diagnostic contains: dereferenced expression 'dataflowResult' is @Nullable
+                dataflowResult.toString();
+
+                PolyNullMethods.<String>withMapper(
+                    "a",
+                    x -> {
+                      var copy = idVal(x);
+                      return copy.toString();
+                    });
+              }
+
+              void explicitParamAndTargetTypePropagation(
+                  boolean cond,
+                  FieldBox<String> fieldBox,
+                  List<String> nonNullItems,
+                  List<@Nullable String> nullableItems) {
+                Consumer<List<String>> explicitMismatch =
+                    // BUG: Diagnostic contains: Parameter has type List<@Nullable String>, but overridden method has parameter type List<String>
+                    (List<@Nullable String> l) -> {
+                      // BUG: Diagnostic contains: incompatible nullability in type argument for E of List: source has @Nullable String where target requires String
+                      acceptNonNullList(l);
+                    };
+                OuterFunction<String> returnedInnerLambda =
+                    () ->
+                        t -> {
+                          // BUG: Diagnostic contains: dereferenced expression 't' is @Nullable
+                          t.length();
+                          return "";
+                        };
+                OuterFunction<String> returnedInnerMethodRef =
+                    // BUG: Diagnostic contains: parameter s of referenced method is @NonNull
+                    () -> Test::requireNonNull;
+                fieldBox.field =
+                    cond
+                        ? (t -> {
+                          // BUG: Diagnostic contains: dereferenced expression 't' is @Nullable
+                          t.length();
+                          return "";
+                        })
+                        : (t -> {
+                          // BUG: Diagnostic contains: dereferenced expression 't' is @Nullable
+                          t.length();
+                          return "";
+                        });
+              }
+            }
+            """)
+        .doTest();
+  }
 }

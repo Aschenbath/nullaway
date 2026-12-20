@@ -1456,7 +1456,8 @@ public class NullAway extends BugChecker
     // unannotated method are not checked.  This also skips explicit annotations on those type
     // arguments, although the JSpecify spec gives them meaning (#2177).
     if (!codeAnnotationInfo.isSymbolUnannotated(methodSymbol, config, handler)) {
-      genericsChecks.checkTypeParameterNullnessForFunctionReturnType(retExpr, methodSymbol, state);
+      genericsChecks.checkTypeParameterNullnessForFunctionReturnType(
+          retExpr, methodSymbol, lambdaTree, state);
     }
 
     // Now, perform the check for returning @Nullable from @NonNull.  First, we check if the return
